@@ -307,6 +307,36 @@ void FocAlg_HallEncoder_Calc(FocAlg_HallEncoder_s* encoder, uint16_t *input) {
     encoder->sin = sin_raw * comp_cos + cos_raw * comp_sin;
     encoder->cos = cos_raw * comp_cos - sin_raw * comp_sin;
 
+    encoder->theta_e_hat = FocMath_FastAtan(encoder->sin , encoder->cos);
+
+    static const uint8_t length = 20;
+    if (encoder->delta_cnt == 0) {
+        encoder->last_theta_e = encoder->theta_e_hat;
+
+        encoder->delta_cnt += 1;
+    }else {
+        float delta = (encoder->theta_e_hat - encoder->last_theta_e);
+        if (delta > PI) delta -= 2 * PI;
+        if (delta < -PI) delta += 2 * PI;
+
+        if (encoder->delta_cnt <= length) {
+            encoder->index = encoder->delta_cnt - 1;
+            encoder->delta_theta[encoder->index] = delta;
+            encoder->delta_sum += delta;
+            encoder->omega_e_hat = encoder->delta_sum / ((float)encoder->delta_cnt * encoder->pll.ts);
+
+            encoder->delta_cnt += 1;
+        }else {
+            encoder->index = (encoder->index + 1) % length;
+            encoder->delta_sum -= encoder->delta_theta[encoder->index];
+            encoder->delta_sum += delta;
+            encoder->delta_theta[encoder->index] = delta;
+
+            encoder->omega_e_hat = encoder->delta_sum / ((float)length * encoder->pll.ts);
+        }
+        encoder->last_theta_e = encoder->theta_e_hat;
+    }
+
     FocAlg_SinCosPll_Calc(&encoder->pll, encoder->sin, encoder->cos);
 }
 

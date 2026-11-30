@@ -17,6 +17,7 @@
 #define OVLO 30.f
 #define OVER_TEMP 80.f
 #define OVER_CURRENT 15.f
+#define OVER_CURRENT_US 400
 
 #define CAN_TIMEOUT_MS 500
 

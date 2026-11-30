@@ -127,7 +127,7 @@ static void FocApp_EncoderUpdate() {
         if (fdb_theta_e < 0) fdb_theta_e += DOUBLE_PI;
         else if (fdb_theta_e > DOUBLE_PI) fdb_theta_e -= DOUBLE_PI;
     }
-    Foc.fdb_theta_e = FocMath_FastAtan(Foc.encoder.sin, Foc.encoder.cos);
+    Foc.fdb_theta_e = Foc.encoder.theta_e_hat;
     Foc.fdb_theta_m += Foc.encoder.pll.theta_e_delta / MOTOR_POLE_PAIRS;
     if (Foc.fdb_theta_m >= DOUBLE_PI) Foc.fdb_theta_m -= DOUBLE_PI;
     else if (Foc.fdb_theta_m < 0) Foc.fdb_theta_m += DOUBLE_PI;
@@ -465,11 +465,18 @@ FocApp_StateMachine_s foc_state ={
     .event = APP_EVENT_RESET,
 };
 
+static uint16_t over_current_cnt = 0;
 static void FocApp_UpdateErrorCode(void) {
     uint8_t error_code = 0;
 
     if (foc_boot_finished && (FOCMATH_ABS(Foc.fdb_i_dq[0]) > OVER_CURRENT || FOCMATH_ABS(Foc.fdb_i_dq[1]) > OVER_CURRENT)) {
-        error_code |= E_OVER_CURRENT;
+        over_current_cnt += 1;
+        if (over_current_cnt >= (OVER_CURRENT_US + 49U) / 50U) {
+            error_code |= E_OVER_CURRENT;
+        }
+    }else if (over_current_cnt > 0) {
+        if (over_current_cnt < 10) over_current_cnt = 0;
+        else over_current_cnt -= 10;
     }
     if (Adc.vbus > OVLO) error_code |= E_OVER_VOLTAGE;
     if (Adc.vbus < UVLO) error_code |= E_UNDER_VOLTAGE;

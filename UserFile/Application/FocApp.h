@@ -13,10 +13,10 @@
 #define CALIB_CNT 10000.f
 #define ENCODER_CALIB_OMEGA 40.f
 #define ENCODER_CALIB_OPENLOOP_VOLTAGE 0.9f
-#define CURRENT_CONTROLLER_CROSS_FREQ 1000.f // Hz
+#define CURRENT_CONTROLLER_CROSS_FREQ 500.f // Hz
 
 #define PLL_ZETA 0.707f
-#define PLL_FREQ 50.f                         // Hz
+#define PLL_FREQ 100.f                         // Hz
 #define PLL_OMEGA_FILET_FREQ 100.f            // Hz
 
 #define SPEED_LOOP_FREQ 1000.f                // Hz

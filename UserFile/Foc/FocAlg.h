@@ -91,8 +91,16 @@ typedef struct {
 
     float sin;
     float cos;
+    float theta_e_hat;
     FocAlg_SinCosPll_s pll;
     FocAlg_HallEncoder_Flash_s flash;
+
+    uint8_t delta_cnt;
+    uint8_t index;
+    float last_theta_e;
+    float delta_theta[20];
+    float delta_sum;
+    float omega_e_hat;
 
     uint8_t error_code;
     bool is_calibrated;
