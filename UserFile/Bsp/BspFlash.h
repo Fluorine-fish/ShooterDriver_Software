@@ -46,8 +46,14 @@
 #define BSP_FLASH_LOG_SIZE (128U * 1024U)
 #define BSP_FLASH_RECORD_SIZE 512U
 #define BSP_FLASH_VALUE_MAX 480U
-#define BSP_FLASH_KEY_BOOTINFO 1U
 #define BSP_FLASH_KEY_MOTOR_PARAMS 0x100U
+
+typedef enum {
+    BSP_FLASH_IDLE = 0,
+    BSP_FLASH_PENDING = 1,
+    BSP_FLASH_WRITING = 2,
+    BSP_FLASH_DONE = 3,
+}BspFlash_WriteStatue_e;
 
 typedef enum {
     BSP_FLASH_OK = 0,

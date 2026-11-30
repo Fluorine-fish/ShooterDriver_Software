@@ -14,13 +14,14 @@
 #include "BspTimer.h"
 #include "BspLed.h"
 #include "BspCan.h"
+#include "BspFlash.h"
 #include "ShellPort.h"
 #include "string.h"
 #include "math.h"
 
 extern BspAdc_s Adc;
 extern BspCan_s Can1;
-Foc_s Foc = {};
+Foc_s Foc = {.error_code = 0};
 
 float debug_target_voltage = 1.6f;
 float debug_target_omega_e = 200.f;
@@ -28,14 +29,68 @@ float debug_target_id = 0.0f;
 float debug_target_iq = 0.4f;
 float debug_current_controller_crossfreq = 900.f;
 float debug_closeloop_target_rpm = 1000.f;
-
-FocAlg_TargetRamper_s iq_ramper = {};
+;
+static volatile BspFlash_WriteStatue_e flash_write_state = BSP_FLASH_IDLE;
 
 void FocApp_BspInit(void) {
+    uint32_t length;
+    BspFlashResult_e result = BspFlash_ReadRecord(BSP_FLASH_KEY_MOTOR_PARAMS,
+        &Foc.flash_params, sizeof(Foc_FlashParams_s), &length);
+
+    if (result != BSP_FLASH_OK || length != sizeof(Foc_FlashParams_s)) {
+        // 从Flash读取校准信息
+        memset(&Foc.flash_params, 0, sizeof(Foc_FlashParams_s));
+    }
+
     BspDwt_Init();
     BspAdc_Init();
     BspTimer_Init();
-    BspCan_Init(&Can1, &hcan1, 0x203, 0x200, CAN_TIMEOUT_MS);
+
+    // 使用Flash存储的id数据
+    if (Foc.flash_params.crc32 == FocAlg_Crc32_Calc(&Foc.flash_params, sizeof(Foc_FlashParams_s) - sizeof(uint32_t))
+        && Foc.flash_params.magic == FLASH_MAGIC && Foc.flash_params.version == FLASH_VERSION) {
+        BspCan_Init(&Can1, &hcan1, Foc.flash_params.tx_id, Foc.flash_params.rx_id, CAN_TIMEOUT_MS);
+    }else{
+        BspCan_Init(&Can1, &hcan1, 0x201, 0x200, CAN_TIMEOUT_MS);
+    }
+}
+
+void FocApp_Poll(void) {
+    if (flash_write_state != BSP_FLASH_WRITING) return;
+    __DMB();
+
+    BspFlashResult_e flash_write_result = BspFlash_WriteRecord(BSP_FLASH_KEY_MOTOR_PARAMS,
+        &Foc.flash_params, sizeof(Foc_FlashParams_s));
+
+    if (flash_write_result == BSP_FLASH_OK) flash_write_state = BSP_FLASH_DONE;
+    __DMB();
+}
+
+void FocApp_FlashWriteSet(void) {
+    flash_write_state = BSP_FLASH_PENDING;
+}
+
+static void FocApp_FlashPrepareWrite(void) {
+    Foc_FlashParams_s *params = &Foc.flash_params;
+
+    params->magic = FLASH_MAGIC;
+    params->version = FLASH_VERSION;
+    params->size = sizeof(*params);
+    params->tx_id = Can1.tx_id;
+    params->rx_id = Can1.rx_id;
+    params->encoder_params = Foc.encoder.flash;
+    params->crc32 = FocAlg_Crc32_Calc(
+        params, offsetof(Foc_FlashParams_s, crc32));
+
+    flash_write_state = BSP_FLASH_WRITING;
+}
+
+void FocApp_DisableOutput(void) {
+    Foc.duty[0] = 0.5f;
+    Foc.duty[1] = 0.5f;
+    Foc.duty[2] = 0.5f;
+
+    BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
 }
 
 static uint8_t encoder_cali_cnt = 0;
@@ -54,7 +109,8 @@ static void FocApp_EncoderCalibrate() {
     BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
 
     if (encoder_cali_cnt == 9) {
-        FocAlg_HallEncoder_Calib(&Foc.encoder, Adc.raw_data.encoder_raw, Foc.theta_e);
+        Foc.encoder.is_calibrated = FocAlg_HallEncoder_Calib(&Foc.encoder, Adc.raw_data.encoder_raw, Foc.theta_e);
+        if (Foc.encoder.is_calibrated) FocApp_FlashWriteSet();
     }
     encoder_cali_cnt = (encoder_cali_cnt > 9) ? 0 : encoder_cali_cnt + 1;
 }
@@ -77,15 +133,7 @@ static void FocApp_EncoderUpdate() {
     else if (Foc.fdb_theta_m < 0) Foc.fdb_theta_m += DOUBLE_PI;
 }
 
-void FocApp_DisableOutput() {
-    Foc.duty[0] = 0.5f;
-    Foc.duty[1] = 0.5f;
-    Foc.duty[2] = 0.5f;
-
-    BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
-}
-
-void FocApp_Update() {
+static void FocApp_Update() {
     // update feedback
     Foc.vbus = Adc.vbus;
     Foc.mos_temp = Adc.mos_temp;
@@ -167,14 +215,17 @@ void FocApp_IfOpenLoop(void) {
     BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
 }
 
-static void FocApp_ZeroTorque() {
+static void FocApp_UpdateDqFeedback(void) {
     FocAlg_ClarkeTrans(Foc.phase_current, Foc.fdb_i_alphabeta);
     FocAlg_ClarkeTrans(Foc.phase_voltage, Foc.fdb_u_alphabeta);
-
     FocApp_EncoderUpdate();
+    FocAlg_ParkTrans(Foc.fdb_theta_e, Foc.fdb_i_alphabeta, Foc.fdb_i_dq);
+}
+
+static void FocApp_ZeroTorque() {
+    FocApp_UpdateDqFeedback();
 
     float voltage_dq[2], voltage_alphabeta[2];
-    FocAlg_ParkTrans(Foc.fdb_theta_e, Foc.fdb_i_alphabeta, Foc.fdb_i_dq);
 
     Foc.target_i_dq[0] = 0.f;
     Foc.target_i_dq[1] = 0.f;
@@ -193,16 +244,12 @@ static void FocApp_ZeroTorque() {
 }
 
 static void FocApp_TorqueControl(float iq) {
-    FocAlg_ClarkeTrans(Foc.phase_current, Foc.fdb_i_alphabeta);
-    FocAlg_ClarkeTrans(Foc.phase_voltage, Foc.fdb_u_alphabeta);
-
-    FocApp_EncoderUpdate();
+    FocApp_UpdateDqFeedback();
 
     float voltage_dq[2], voltage_alphabeta[2];
-    FocAlg_ParkTrans(Foc.fdb_theta_e, Foc.fdb_i_alphabeta, Foc.fdb_i_dq);
 
     Foc.target_i_dq[0] = 0.f;
-    Foc.target_i_dq[1] = FocAlg_TargetRamper_Calc(&iq_ramper, Foc.cmd_target.current);
+    Foc.target_i_dq[1] = FocAlg_TargetRamper_Calc(&Foc.iq_ramper, iq);
 
     voltage_dq[0] = FocAlg_BackCalcPIController_Calc(&Foc.id_controller, Foc.target_i_dq[0], Foc.fdb_i_dq[0]);
     voltage_dq[1] = FocAlg_BackCalcPIController_Calc(&Foc.iq_controller, Foc.target_i_dq[1], Foc.fdb_i_dq[1]);
@@ -219,13 +266,9 @@ static void FocApp_TorqueControl(float iq) {
 
 static uint8_t foc_boot_finished = 0;
 static void FocApp_BeepStartUpCharm() {
-    FocAlg_ClarkeTrans(Foc.phase_current, Foc.fdb_i_alphabeta);
-    FocAlg_ClarkeTrans(Foc.phase_voltage, Foc.fdb_u_alphabeta);
-
-    FocApp_EncoderUpdate();
+    FocApp_UpdateDqFeedback();
 
     float voltage_dq[2], voltage_alphabeta[2];
-    FocAlg_ParkTrans(Foc.fdb_theta_e, Foc.fdb_i_alphabeta, Foc.fdb_i_dq);
 
     voltage_dq[0] = 0.0f;
     voltage_dq[1] = FocApp_Hfi_BootChime(&foc_boot_finished, MOTOR_DT);
@@ -239,6 +282,14 @@ static void FocApp_BeepStartUpCharm() {
     FocAlg_ZeroInjectSvpwm(&Foc, voltage_alphabeta);
 
     BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
+}
+
+static void FocApp_ClearController() {
+    FocAlg_BackCalaPIController_Clear(&Foc.iq_controller);
+    FocAlg_BackCalaPIController_Clear(&Foc.id_controller);
+    FocAlg_BackCalaPIController_Clear(&Foc.velocity_controller);
+    FocAlg_TargetRamper_Clear(&Foc.iq_ramper);
+    FocAlg_TargetRamper_Clear(&Foc.velocity_target_ramper);
 }
 
 void FocApp_UpdateLowFreqData(void) {
@@ -270,11 +321,7 @@ void FocApp_SlowLoop(void) {
         Foc.openloop_cnt = 0;
         Foc.is_velocity_controlled = false;
     } else if (Foc.is_velocity_controlled) {
-        float target_rpm = FocMath_Clamp(debug_closeloop_target_rpm, -MAX_MECH_RPM, MAX_MECH_RPM);
-        float target_omega_e = target_rpm / 60.f * DOUBLE_PI * Foc.motor_polepairs;
 
-        // Foc.target_i_dq[1] = FocAlg_BackCalcPIController_Calc(&Foc.velocity_controller,
-        //     FocAlg_TargetRamper_Calc(&Foc.velocity_target_ramper, target_omega_e), Foc.fdb_omega_e);
     }else {
         if (Foc.openloop_cnt < OPENLOOP_CNT) Foc.openloop_cnt++;
         else Foc.is_velocity_controlled = true;
@@ -294,25 +341,29 @@ FocApp_RunStateMachine_s foc_run_state ={
 
 void Run_State_Selftest(void) {
     foc_run_state.state = APP_RUN_SELFTEST;
+    foc_run_state.event = APP_RUN_EVENT_SELFTEST;
 
     if (!Foc.encoder.is_calibrated) {
-        FocBsp_BlueLedON();
-        FocBsp_GreenLedOFF();
-
         FocApp_EncoderCalibrate();
+        if (!Foc.encoder.is_calibrated) return;
+    }
 
-        foc_run_state.event = APP_RUN_EVENT_SELFTEST;
-    }else if (!foc_boot_finished) {
+    if (flash_write_state == BSP_FLASH_PENDING) {
+        foc_run_state.event = APP_RUN_EVENT_FLASH_WRITE;
+    } else if (!foc_boot_finished) {
         FocApp_BeepStartUpCharm();
-
-        foc_run_state.event = APP_RUN_EVENT_SELFTEST;
-    }else {
+    } else {
         foc_run_state.event = APP_RUN_EVENT_SELFTEST_DONE;
     }
 }
 
 void Run_State_Standby(void) {
     foc_run_state.state = APP_RUN_STBY;
+
+    if (flash_write_state == BSP_FLASH_PENDING) {
+        foc_run_state.event = APP_RUN_EVENT_FLASH_WRITE;
+        return;
+    }
 
     FocApp_ZeroTorque();
 
@@ -328,7 +379,7 @@ void Run_State_Active(void) {
     foc_run_state.state = APP_RUN_ACTIVE;
 
     if (Can1.is_time_out) {
-        FocAlg_TargetRamper_Clear(&iq_ramper);
+        FocAlg_TargetRamper_Clear(&Foc.iq_ramper);
         FocApp_ZeroTorque();
 
         foc_run_state.event = APP_RUN_EVENT_CMD_TIMEOUT;
@@ -345,15 +396,43 @@ void Run_State_Active(void) {
     }
 }
 
+void Run_State_Flash(void) {
+    if (foc_run_state.state != APP_RUN_FLASH) {
+        foc_run_state.state = APP_RUN_FLASH;
+        foc_run_state.event = APP_RUN_EVENT_FLASH;
+
+        FocApp_ClearController();
+        FocApp_DisableOutput();
+        BspTimer_DisablePWM();
+
+        // 在交给主循环前固定本次记录，Shell 后续请求只会置位。
+        FocApp_FlashPrepareWrite();
+    }
+
+    FocApp_UpdateDqFeedback();
+    if (flash_write_state != BSP_FLASH_DONE) return;
+
+    BspTimer_RecoverPWM();
+
+    if (foc_boot_finished) {
+        foc_run_state.event = APP_RUN_EVNET_FLASH_WRITE_DONE;
+    }else {
+        foc_run_state.event = APP_RUN_EVENT_SELFTEST;
+    }
+}
+
 // 任意异常跳转都会回到Run_State_Standby进入失能状态
 static StateFunc const runStateFuncTable[APP_RUN_EVENT_COUNT][APP_RUN_STATE_COUNT] = {
-    /* Current State:          SELFTEST        STBY         ACTIVE */
-    /* APP_RUN_EVENT_SELFTEST      */ {Run_State_Selftest, Run_State_Standby, Run_State_Standby},
-    /* APP_RUN_EVENT_SELFTEST_DONE */ {Run_State_Standby,  Run_State_Standby, Run_State_Standby},
-    /* APP_RUN_EVENT_RECV_CMD      */ {Run_State_Standby,  Run_State_Active,  Run_State_Standby},
-    /* APP_RUN_EVENT_STBY          */ {Run_State_Standby,  Run_State_Standby, Run_State_Standby},
-    /* APP_RUN_EVNET_ACTIVE        */ {Run_State_Standby,  Run_State_Standby, Run_State_Active},
-    /* APP_RUN_EVENT_CMD_TIMEOUT   */ {Run_State_Standby,  Run_State_Standby, Run_State_Standby},
+    /* Current State:                           SELFTEST               STBY              ACTIVE           FLASH    */
+    /* APP_RUN_EVENT_SELFTEST        */ {Run_State_Selftest, Run_State_Standby, Run_State_Standby, Run_State_Selftest},
+    /* APP_RUN_EVENT_SELFTEST_DONE   */ {Run_State_Standby,  Run_State_Standby, Run_State_Standby, Run_State_Standby},
+    /* APP_RUN_EVENT_RECV_CMD        */ {Run_State_Standby,  Run_State_Active,  Run_State_Standby, Run_State_Standby},
+    /* APP_RUN_EVENT_STBY            */ {Run_State_Standby,  Run_State_Standby, Run_State_Standby, Run_State_Standby},
+    /* APP_RUN_EVNET_ACTIVE          */ {Run_State_Standby,  Run_State_Standby, Run_State_Active,  Run_State_Standby},
+    /* APP_RUN_EVENT_CMD_TIMEOUT     */ {Run_State_Standby,  Run_State_Standby, Run_State_Standby, Run_State_Standby},
+    /* APP_RUN_EVENT_FLASH           */ {Run_State_Standby,  Run_State_Standby, Run_State_Standby, Run_State_Flash  },
+    /* APP_RUN_EVENT_FLASH_WRITE     */ {Run_State_Flash,    Run_State_Flash,   Run_State_Standby, Run_State_Standby},
+    /* APP_RUN_EVNET_FLASH_WRITE_DONE*/ {Run_State_Standby,  Run_State_Standby, Run_State_Standby, Run_State_Standby},
 };
 
 static void Foc_RunStateMachineRuntime(void) {
@@ -366,6 +445,21 @@ FocApp_StateMachine_s foc_state ={
     .state = APP_STATE_RESET,
     .event = APP_EVENT_RESET,
 };
+
+static void FocApp_UpdateErrorCode(void) {
+    uint8_t error_code = 0;
+
+    if (foc_boot_finished && (FOCMATH_ABS(Foc.fdb_i_dq[0]) > OVER_CURRENT || FOCMATH_ABS(Foc.fdb_i_dq[1]) > OVER_CURRENT)) {
+        error_code |= E_OVER_CURRENT;
+    }
+    if (Adc.vbus > OVLO) error_code |= E_OVER_VOLTAGE;
+    if (Adc.vbus < UVLO) error_code |= E_UNDER_VOLTAGE;
+    if (Adc.mos_temp > OVER_TEMP) error_code |= E_OVER_TEMPERATURE;
+    if (FOCMATH_ABS(Foc.fdb_rpm) > MAX_MECH_RPM) error_code |= E_OVER_VELOCITY;
+    if (Foc.encoder.error_code != 0) error_code |= E_ENCODER_ERROR;
+
+    Foc.error_code = error_code;
+}
 
 void State_Reset(void) {
     foc_state.state = APP_STATE_RESET;
@@ -401,6 +495,7 @@ void State_Init(void) {
 
     Foc.cmd_target.current = 0;
     Foc.cmd_target.rpm = 0;
+    Foc.error_code = 0;
 
     Foc.theta_e = 0;
     Foc.omega_e = 0.f;
@@ -420,6 +515,9 @@ void State_Init(void) {
         MOTOR_DT,
         MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS,
         ((MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS) / (PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI)));
+#ifndef ENCODER_NEED_CALIB
+    FocAlg_HallEncoder_ApplyCalibration(&Foc);
+#endif
 
     FocAlg_BackCalcPIController_Init(&Foc.id_controller,
         Foc.current_controller_crossfreq * DOUBLE_PI * Foc.motor_ls,
@@ -453,7 +551,7 @@ void State_Init(void) {
     FocAlg_FirstOrderLowPassFilter_Init(&Foc.speed_filter,
         SPEED_FILTER_CUTOFF_FREQ, SPEED_LOOP_DT);
 
-    FocAlg_TargetRamper_Init(&iq_ramper, IQ_TARGET_RAMP_RATE, MOTOR_DT, 0);
+    FocAlg_TargetRamper_Init(&Foc.iq_ramper, IQ_TARGET_RAMP_RATE, MOTOR_DT, 0);
 
     foc_state.event = APP_EVENT_INIT_DONE;
 }
@@ -469,10 +567,10 @@ void State_Ready(void) {
 
     BspTimer_EnablePWM();
 
-    if(Adc.vbus < OVLO && Adc.vbus > UVLO && Adc.mos_temp < OVER_TEMP) {
-        FocApp_ControllerParamsUpdate(&Foc);
+    FocApp_UpdateErrorCode();
+    if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) == 0) {
         foc_state.event = APP_EVENT_APP_ON;
-    } else {
+    }else {
         foc_state.event = APP_EVENT_APP_OFF;
     }
 }
@@ -486,7 +584,8 @@ void State_Calib(void) {
     FocBsp_BlueLedON();
     FocBsp_GreenLedOFF();
 
-    if(Adc.vbus > OVLO || Adc.vbus < UVLO || Adc.mos_temp > OVER_TEMP) {
+    FocApp_UpdateErrorCode();
+    if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) != 0) {
         foc_state.event = APP_EVENT_FAULT;
         return;
     }
@@ -526,7 +625,8 @@ void State_Align(void) {
     FocBsp_BlueLedON();
     FocBsp_GreenLedOFF();
 
-    if(Adc.vbus > OVLO || Adc.vbus < UVLO || Adc.mos_temp > OVER_TEMP) {
+    FocApp_UpdateErrorCode();
+    if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) != 0) {
         foc_state.event = APP_EVENT_FAULT;
         return;
     }
@@ -547,25 +647,19 @@ void State_Align(void) {
     }
 }
 
-static uint16_t over_current_cnt = 0;
 void State_Run(void) {
     foc_state.state = APP_STATE_RUN;
 
     BspAdc_UpdateData();
     FocApp_Update();
 
-    // 过流保护
-    if (foc_boot_finished && (FOCMATH_ABS(Foc.fdb_i_dq[0]) > OVER_CURRENT || FOCMATH_ABS(Foc.fdb_i_dq[1]) > OVER_CURRENT)) {
-        over_current_cnt ++;
-    }else if (over_current_cnt > 0) {
-        over_current_cnt -= 10;  // 防止间歇性过流未恢复就清除计数器
-    }
-    if(Adc.vbus > OVLO || Adc.vbus < UVLO || Adc.mos_temp > OVER_TEMP
-        || Foc.encoder.error_code != 0
-        || Foc.fdb_rpm > MAX_MECH_RPM
-        || over_current_cnt > 10000) {
-        foc_state.event = APP_EVENT_FAULT;
-        return;
+    // 写入完成前留在 FLASH，避免故障鸣叫重新打开 PWM。
+    if (flash_write_state == BSP_FLASH_WRITING) {
+        FocApp_UpdateErrorCode();
+        if (Foc.error_code != 0) {
+            foc_state.event = APP_EVENT_FAULT;
+            return;
+        }
     }
 
     Foc_RunStateMachineRuntime();
@@ -605,11 +699,8 @@ void State_Fault(void) {
     FocAlg_ParkTrans(Foc.fdb_theta_e, Foc.fdb_i_alphabeta, Foc.fdb_i_dq);
 
     // 闭环控制器已停用，清掉历史目标、积分和电压输出，仅刷新测量反馈。
-    FocAlg_BackCalaPIController_Clear(&Foc.id_controller);
-    FocAlg_BackCalaPIController_Clear(&Foc.iq_controller);
-    FocAlg_BackCalaPIController_Clear(&Foc.velocity_controller);
-    FocAlg_TargetRamper_Clear(&iq_ramper);
-    FocAlg_TargetRamper_Clear(&Foc.velocity_target_ramper);
+    FocApp_ClearController();
+
     Foc.id_controller.fdb = Foc.fdb_i_dq[0];
     Foc.iq_controller.fdb = Foc.fdb_i_dq[1];
     Foc.velocity_controller.fdb = Foc.fdb_omega_e;
@@ -617,20 +708,17 @@ void State_Fault(void) {
     Foc.iq_controller.error = -Foc.iq_controller.fdb;
     Foc.velocity_controller.error = -Foc.velocity_controller.fdb;
 
-    // 延时防止反复跳跃
+    // 连续采样正常后恢复，触发故障时的错误码保留到 State_Init。
     if(Adc.vbus < OVLO && Adc.vbus > UVLO && Adc.mos_temp < OVER_TEMP
-        && Foc.encoder.error_code == 0 && Foc.fdb_rpm < MAX_MECH_RPM
+        && Foc.encoder.error_code == 0 && FOCMATH_ABS(Foc.fdb_rpm) < MAX_MECH_RPM
         && !(FOCMATH_ABS(Foc.fdb_i_dq[0]) > OVER_CURRENT || FOCMATH_ABS(Foc.fdb_i_dq[1]) > OVER_CURRENT)) {
-        if (fault_cnt < 20000) {
-            fault_cnt++;
-        }else {
-            foc_state.event = APP_EVENT_FAULT_CLEAR;
+        if (++fault_cnt >= 20000) {
             fault_cnt = 0;
-            over_current_cnt = 0;
+            foc_state.event = APP_EVENT_FAULT_CLEAR;
             return;
         }
     }else {
-        if (fault_cnt < 1000) fault_cnt++;
+        fault_cnt = 0;
     }
 
     if (Foc.encoder.error_code != 0U) {

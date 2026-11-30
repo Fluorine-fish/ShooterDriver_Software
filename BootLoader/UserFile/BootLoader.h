@@ -6,7 +6,6 @@
 #ifndef VESC_F4_BOOTLOADER_H
 #define VESC_F4_BOOTLOADER_H
 #include "BspBoot.h"
-#include "BspFlash.h"
 
 /* main 最前面调用，在 HAL/PLL/USB 初始化之前消费复位邮箱。 */
 void BootLoader_EarlyInit(void);
@@ -18,7 +17,8 @@ bool BootLoader_EraseApp(void);
 uint32_t BootLoader_AppCrc(uint32_t length);
 bool BootLoader_MatchesApp(uint32_t offset, const uint8_t *data, uint32_t length);
 bool BootLoader_WriteApp(uint32_t offset, const uint8_t *data, uint32_t length);
-BspFlashResult_e BootLoader_ReadInfo(BootInfo_s *info);
+void BootLoader_ReadInfo(BootInfo_s *info);
+bool BootLoader_WriteInfo(const BootInfo_s *info);
 
 void IapUsb_Init(bool stay);
 void IapUsb_Poll(void);

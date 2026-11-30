@@ -45,9 +45,6 @@ def read_records(image):
 
 def compact(image):
     records, _, _ = read_records(image)
-    if 1 not in records and image != b"\xff" * SIZE:
-        raise ValueError("非空日志没有有效 BootInfo，拒绝整理成允许首次启动的空日志")
-    # 保留原始 BootInfo（包括 UPDATING），绝不由维护工具伪造 VALID。
     payload = b"".join(raw for raw, _ in records.values())
     return payload + b"\xff" * (SIZE - len(payload))
 

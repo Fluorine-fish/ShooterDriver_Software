@@ -10,6 +10,7 @@
 #include "shell.h"
 #include "ShellReply.h"
 #include "FocComm.h"
+#include "FocApp.h"
 
 /** @brief 修改电调ID */
 static int ShellConfig_SetCanId(int id) {
@@ -60,6 +61,21 @@ static int ShellSystem_GetCanStatus(int argc, char *argv[]) {
     return 0;
 }
 
+/** @brief 尝试写入参数 */
+static int ShellSystem_ParamsSave(int argc, char *argv[]) {
+    (void)argv;
+    if (argc != 1) {
+        ShellReply_Line("ERR usage: config_save_params");
+        return -1;
+    }
+
+    FocApp_FlashWriteSet();
+
+    ShellReply_Line("Flash Write Set!");
+
+    return 0;
+}
+
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) |
                  SHELL_CMD_TYPE(SHELL_TYPE_CMD_FUNC) |
                  SHELL_CMD_DISABLE_RETURN,
@@ -74,3 +90,8 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) |
                  SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
                  SHELL_CMD_DISABLE_RETURN,
                  config_get_can_status, ShellSystem_GetCanStatus, get CAN status);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) |
+                 SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
+                 SHELL_CMD_DISABLE_RETURN,
+                 config_save_params, ShellSystem_ParamsSave, save params);

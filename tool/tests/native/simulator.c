@@ -1,4 +1,4 @@
-/* 本机故障注入：编译实际 BspFlash / IapUsb，替换硬件端口。 */
+/* 本机故障注入：编译实际 Flash 和 IAP 代码，替换硬件端口。 */
 #include <assert.h>
 #include <stdint.h>
 #include <string.h>
@@ -8,7 +8,8 @@
 #include "BspUsbVcp.h"
 
 static uint8_t flash_log[128U * 1024U];
-static uint8_t flash_app[864U * 1024U];
+static uint8_t flash_app[BOOT_APP_SIZE];
+static uint8_t flash_boot_info[128U * 1024U];
 #undef BSP_FLASH_LOG_ADDR
 #define BSP_FLASH_LOG_ADDR ((uintptr_t)flash_log)
 
@@ -26,19 +27,61 @@ void FLASH_FlushCaches(void) {}
 uint32_t HAL_GetTick(void) { return tick; }
 HAL_StatusTypeDef HAL_FLASH_Unlock(void) { return HAL_OK; }
 HAL_StatusTypeDef HAL_FLASH_Lock(void) { return HAL_OK; }
+static void *SimFlashPointer(uintptr_t address, size_t length) {
+    if (address >= BOOT_APP_ADDR && address < BOOT_APP_END) {
+        assert(length <= BOOT_APP_END - address);
+        return flash_app + (address - BOOT_APP_ADDR);
+    }
+    if (address >= BOOT_INFO_ADDR && address < BOOT_INFO_ADDR + sizeof(flash_boot_info)) {
+        assert(length <= BOOT_INFO_ADDR + sizeof(flash_boot_info) - address);
+        return flash_boot_info + (address - BOOT_INFO_ADDR);
+    }
+    return (void *)address;
+}
+
 HAL_StatusTypeDef HAL_FLASH_Program(uint32_t type, uintptr_t address, uint64_t value) {
     (void)type;
-    assert(address >= (uintptr_t)flash_log && address + 4 <= (uintptr_t)flash_log + sizeof(flash_log));
+    if (address >= BOOT_APP_ADDR && address < BOOT_APP_END && program_fail) return HAL_ERROR;
+    assert((address >= BOOT_APP_ADDR && address < BOOT_INFO_ADDR + sizeof(flash_boot_info)) ||
+           (address >= (uintptr_t)flash_log && address + 4 <= (uintptr_t)flash_log + sizeof(flash_log)));
+    void *target = SimFlashPointer(address, 4);
     if (words_until_failure == 0) return HAL_ERROR;
     if (words_until_failure > 0) --words_until_failure;
     uint32_t old, word = (uint32_t)value;
-    memcpy(&old, (void *)address, 4);
+    memcpy(&old, target, 4);
     assert((old & word) == word);
-    memcpy((void *)address, &word, 4);
+    memcpy(target, &word, 4);
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_FLASHEx_Erase(FLASH_EraseInitTypeDef *erase, uint32_t *sector_error) {
+    if (erase->Sector == FLASH_SECTOR_10) {
+        assert(erase->NbSectors == 1U);
+        memset(flash_boot_info, 0xFF, sizeof(flash_boot_info));
+    } else {
+        assert(erase->Sector == FLASH_SECTOR_2 && erase->NbSectors == 8U);
+        ++erase_count;
+        if (erase_fail) {
+            *sector_error = FLASH_SECTOR_2;
+            return HAL_ERROR;
+        }
+        memset(flash_app, 0xFF, sizeof(flash_app));
+    }
+    *sector_error = UINT32_MAX;
     return HAL_OK;
 }
 
 #include "../../../UserFile/Bsp/BspFlash.c"
+
+/* 将 BootFlash 的 Flash 读操作映射到模拟内存，保留生产地址和边界检查。 */
+#undef memcpy
+#define memcpy(dst, src, len) memcpy(dst, SimFlashPointer((uintptr_t)(src), len), len)
+#define memcmp(ptr, data, len) memcmp(SimFlashPointer((uintptr_t)(ptr), len), data, len)
+#define BspFlash_Crc32(ptr, len) BspFlash_Crc32(SimFlashPointer((uintptr_t)(ptr), len), len)
+#include "../../../BootLoader/UserFile/BootFlash.c"
+#undef BspFlash_Crc32
+#undef memcmp
+#undef memcpy
 
 bool BspUsbVcp_IsReady(void) { return connected; }
 size_t BspUsbVcp_GetTxFree(void) { return connected ? VCP_TX_CAPACITY - tx_length : 0; }
@@ -59,13 +102,6 @@ size_t BspUsbVcp_Write(const uint8_t *data, size_t length) {
     tx_length += length;
     return length;
 }
-BspFlashResult_e BootLoader_ReadInfo(BootInfo_s *info) {
-    uint32_t length;
-    memset(info, 0xFF, sizeof(*info));
-    BspFlashResult_e result = BspFlash_ReadRecord(1, info, sizeof(*info), &length);
-    if (result == BSP_FLASH_OK && length != sizeof(*info)) return BSP_FLASH_CORRUPT;
-    return result;
-}
 bool BootLoader_VectorValid(uint32_t size) {
     uint32_t stack, reset;
     memcpy(&stack, flash_app, 4);
@@ -74,34 +110,7 @@ bool BootLoader_VectorValid(uint32_t size) {
            stack <= 0x2001FFF8 && stack % 8 == 0 && (reset & 1) &&
            (reset & ~1U) >= 0x08008008 && (reset & ~1U) < 0x08008000 + size;
 }
-bool BootLoader_IsBootable(void) {
-    BootInfo_s info;
-    return BootLoader_ReadInfo(&info) == BSP_FLASH_OK && info.state == BOOT_STATE_VALID &&
-           BootLoader_VectorValid(info.app_size) &&
-           BspFlash_Crc32(flash_app, info.app_size) == info.app_crc32;
-}
-void BootLoader_Jump(void) { ++jump_count; }
-bool BootLoader_EraseApp(void) {
-    ++erase_count;
-    if (erase_fail) return false;
-    memset(flash_app, 0xFF, sizeof(flash_app));
-    return true;
-}
-bool BootLoader_WriteApp(uint32_t offset, const uint8_t *data, uint32_t length) {
-    assert(offset <= sizeof(flash_app) && length <= sizeof(flash_app) - offset);
-    if (program_fail) return false;
-    for (uint32_t i = 0; i < length; ++i) {
-        assert((flash_app[offset + i] & data[i]) == data[i]);
-        flash_app[offset + i] = data[i];
-    }
-    return true;
-}
-
-uint32_t BootLoader_AppCrc(uint32_t length) { return BspFlash_Crc32(flash_app, length); }
-bool BootLoader_MatchesApp(uint32_t offset, const uint8_t *data, uint32_t length) {
-    return offset <= sizeof(flash_app) && length <= sizeof(flash_app) - offset &&
-           memcmp(flash_app + offset, data, length) == 0;
-}
+void BootLoader_Jump(void) { if (BootLoader_IsBootable()) ++jump_count; }
 
 #include "../../../BootLoader/UserFile/IapUsb.c"
 
@@ -109,6 +118,7 @@ void SimReset(int erase) {
     if (erase) {
         memset(flash_log, 0xFF, sizeof(flash_log));
         memset(flash_app, 0xFF, sizeof(flash_app));
+        memset(flash_boot_info, 0xFF, sizeof(flash_boot_info));
     }
     tick = 0; generation = 1; irq_context = 0;
     rx_head = rx_tail = tx_length = 0;
@@ -137,7 +147,7 @@ void SimReconnect(void) {
     connected = true; ++generation; rx_head = rx_tail = tx_length = 0;
     IapUsb_Poll();
 }
-void SimWaitBoot(void) { IapUsb_Init(false); IapUsb_Poll(); }
+void SimWaitBoot(void) { IapUsb_Init(!BootLoader_IsBootable()); IapUsb_Poll(); }
 void SimPowerCut(int words) { words_until_failure = words; }
 void SimIrq(int value) { irq_context = value; }
 void SimFlashError(int value) { erase_fail = program_fail = value; }

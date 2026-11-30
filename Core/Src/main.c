@@ -114,6 +114,7 @@ int main(void)
   {
     BspUsbVcp_Poll();
     BspBoot_Poll();
+    FocApp_Poll();
     HAL_Delay(1);
     /* USER CODE END WHILE */
 

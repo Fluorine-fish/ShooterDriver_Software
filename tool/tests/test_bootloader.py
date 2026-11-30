@@ -132,18 +132,21 @@ class FirmwareTest(unittest.TestCase):
         self.sim.SimIrq(0)
         for _ in range(255):
             self.assertEqual(self.write(0x100, b"x"), 0)
-        image = self.export()
-        self.request(0xA2, struct.pack("<III", 16, 0, 1), status=4)
-        self.assertEqual(self.sim.SimErases(), 0)
-        self.assertEqual(self.export(), image)
         self.assertEqual(self.write(0x100, b"last"), 0)
         self.assertEqual(self.write(0x100, b"overflow"), 2)
         self.assertEqual(self.read(0x100), (0, b"last"))
+        image = self.export()
+        self.begin()
+        self.assertEqual(self.sim.SimErases(), 1)
+        self.assertEqual(self.export(), image)
 
     def test_foreign_data_rejected(self):
         self.sim.SimCorrupt(0)
         self.assertEqual(self.write(0x100, b"x"), 4)
         self.assertEqual(self.read(0x100)[0], 4)
+        image = self.export()
+        self.begin()
+        self.assertEqual(self.export(), image)
 
     def test_fragmented_protocol_and_crc(self):
         packet = iap.make_request(0xA1)
@@ -199,6 +202,10 @@ class FirmwareTest(unittest.TestCase):
         self.assertEqual(info[1], 0x55504454)
 
     def test_boot_wait_and_trigger(self):
+        data = self.begin(self.firmware(16))
+        self.request(0xA3, struct.pack("<I", 0) + data)
+        self.request(0xA4)
+        self.sim.SimReset(0)
         self.sim.SimWaitBoot()
         self.sim.SimAdvance(4999)
         self.assertEqual(self.sim.SimJumps(), 0)
@@ -225,20 +232,53 @@ class FirmwareTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             iap.Client(Port()).upload(self.firmware(), 7)
         self.assertEqual(self.sim.SimJumps(), 1)
+        self.assertEqual(self.status().used_slots, 1)
         self.assertEqual(self.read(0x100), (0, b"motor calibration v1"))
         packed = journal.compact(self.export())
         self.sim.SimImport(packed)
-        self.assertEqual(self.status().free_slots, 254)
+        self.assertEqual(self.status().free_slots, 255)
         self.assertEqual(self.read(0x100), (0, b"motor calibration v1"))
         self.assertTrue(self.sim.BootLoader_IsBootable())
 
     def test_updating_survives_reset_and_compaction(self):
+        self.assertEqual(self.write(0x100, b"motor calibration"), 0)
         self.begin()
         self.sim.SimReset(0)
         self.request(0xA4, status=3)
         self.request(0xA5, status=6)
         self.sim.SimImport(journal.compact(self.export()))
         self.request(0xA5, status=6)
+        self.assertEqual(struct.unpack("<8I", self.request(0xA1))[1], 0x55504454)
+
+    def test_boot_info_commit_power_cut_and_retry(self):
+        data = self.firmware(16)
+        block = struct.pack("<I", 0) + data
+        for cut in range(8):
+            with self.subTest(cut=cut):
+                self.sim.SimReset(1)
+                self.begin(data)
+                self.request(0xA3, block)
+                self.sim.SimPowerCut(cut)
+                self.request(0xA4, status=4)
+                self.sim.SimReset(0)
+                self.request(0xA5, status=6)
+                self.assertEqual(struct.unpack("<8I", self.request(0xA1))[1], 0x55504454)
+                self.begin(data)
+                self.request(0xA3, block)
+                self.request(0xA4)
+                self.assertTrue(self.sim.BootLoader_IsBootable())
+
+    def test_app_partition_stops_before_boot_info(self):
+        size = 0x080C0000 - iap.APP_ADDR
+        self.assertEqual(iap.APP_SIZE, size)
+        iap.validate_firmware(self.firmware(size))
+        with self.assertRaises(ValueError):
+            iap.validate_firmware(self.firmware(size + 1))
+        self.request(0xA2, struct.pack("<III", size + 1, 0, 1), status=2)
+        self.assertEqual(self.sim.SimErases(), 0)
+        self.request(0xA2, struct.pack("<III", size, 0, 1))
+        self.assertTrue(self.sim.BootLoader_WriteApp(size - 4, b"test", 4))
+        self.assertFalse(self.sim.BootLoader_WriteApp(size, b"test", 4))
         self.assertEqual(struct.unpack("<8I", self.request(0xA1))[1], 0x55504454)
 
     def test_bad_images_and_response_resync(self):

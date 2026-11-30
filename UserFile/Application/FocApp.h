@@ -29,6 +29,7 @@ typedef enum {
     APP_RUN_SELFTEST = 0,
     APP_RUN_STBY = 1,
     APP_RUN_ACTIVE = 2,
+    APP_RUN_FLASH = 3,
     APP_RUN_STATE_COUNT
 } FocApp_Run_State_s;
 
@@ -39,6 +40,9 @@ typedef enum {
     APP_RUN_EVENT_STBY = 3,
     APP_RUN_EVNET_ACTIVE = 4,
     APP_RUN_EVENT_CMD_TIMEOUT = 5,
+    APP_RUN_EVENT_FLASH = 6,
+    APP_RUN_EVENT_FLASH_WRITE = 7,
+    APP_RUN_EVNET_FLASH_WRITE_DONE = 8,
     APP_RUN_EVENT_COUNT
 }FocApp_Run_Event_s;
 
@@ -83,6 +87,8 @@ typedef struct {
 }FocApp_StateMachine_s;
 
 void FocApp_BspInit(void);
+void FocApp_Poll(void);
+void FocApp_FlashWriteSet(void);
 void FocApp_UpdateLowFreqData(void);
 void Foc_StateMachineRuntime(void);
 

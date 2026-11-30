@@ -7,7 +7,6 @@
 *   @note
 */
 #include "FocAlg.h"
-#include "BspFlash.h"
 #include "math.h"
 #include "string.h"
 
@@ -120,25 +119,29 @@ void FocAlg_HallEncoder_Init(FocAlg_HallEncoder_s* encoder,
     FocAlg_SinCosPll_Init(&encoder->pll, kp, ki, ka, ts, out_max, error_sum_max);
 }
 
-void FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, float theta_ref) {
-    if (encoder == NULL) return;
-    if (encoder->is_calibrated) return;
+void FocAlg_HallEncoder_ApplyCalibration(Foc_s *foc) {
+    if (foc == NULL) return;
+    FocAlg_HallEncoder_s* encoder = &foc->encoder;
+    Foc_FlashParams_s* flash = &foc->flash_params;
 
-#ifndef ENCODER_NEED_CALIB
-    BspFlash_Read(ADDR_FLASH_SECTOR_11 - ADDR_FLASH_SECTOR_0, &encoder->flash, sizeof(encoder->flash));
-    uint32_t crc32 = FocAlg_Crc32_Calc(&encoder->flash, sizeof(encoder->flash) - sizeof(encoder->flash.crc32));
-    if (crc32 == encoder->flash.crc32 && encoder->flash.magic == ENCODER_HALL_MAGIC && encoder->flash.version == ENCODER_HALL_VERSION) {
-        encoder->m11 = encoder->flash.m11;
-        encoder->m12 = encoder->flash.m12;
-        encoder->m21 = encoder->flash.m21;
-        encoder->m22 = encoder->flash.m22;
-        encoder->o1 = encoder->flash.o1;
-        encoder->o2 = encoder->flash.o2;
-
-        encoder->is_calibrated = true;
+    if (flash->magic != FLASH_MAGIC || flash->version != FLASH_VERSION ||
+        flash->size != sizeof(Foc_FlashParams_s) ||
+        flash->crc32 != FocAlg_Crc32_Calc(flash, sizeof(*flash) - sizeof(flash->crc32))) {
         return;
     }
-#endif
+
+    encoder->flash = flash->encoder_params;
+    encoder->m11 = flash->encoder_params.m11;
+    encoder->m12 = flash->encoder_params.m12;
+    encoder->m21 = flash->encoder_params.m21;
+    encoder->m22 = flash->encoder_params.m22;
+    encoder->o1 = flash->encoder_params.o1;
+    encoder->o2 = flash->encoder_params.o2;
+    encoder->is_calibrated = true;
+}
+
+bool FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, float theta_ref) {
+    if (encoder == NULL || encoder->is_calibrated) return false;
 
     static uint16_t hall_minmax[2][2] = {}; // 内数组存放minmax，两个hall分开存放
     static uint16_t adc_out_range_cnt[2] = {}; // 统计ADC超出边界计数
@@ -160,7 +163,7 @@ void FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, fl
                     encoder->error_code |= (uint8_t)ENCODER_MOTOR_BLOCKED_ERROR;
 
                     FocAlg_HallEncoder_Reset(encoder);
-                    return;
+                    return false;
                 }
             }else {
                 // 迭代最大最小值
@@ -200,7 +203,7 @@ void FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, fl
             encoder->error_code |= (uint8_t)ENCODER_ADC_ERROR;
 
             FocAlg_HallEncoder_Reset(encoder);
-            return;
+            return false;
         }
 
         encoder->matrix_P[0][0] /= (float)encoder->calib_cnt;
@@ -226,7 +229,7 @@ void FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, fl
             encoder->error_code |= (uint8_t)ENCODER_CHOLESKY_ERROR;
 
             FocAlg_HallEncoder_Reset(encoder);
-            return;
+            return false;
         }
         float l10 = encoder->matrix_R[1][0] / l00;
         float l20 = encoder->matrix_R[2][0] / l00;
@@ -235,7 +238,7 @@ void FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, fl
             encoder->error_code |= (uint8_t)ENCODER_CHOLESKY_ERROR;
 
             FocAlg_HallEncoder_Reset(encoder);
-            return;
+            return false;
         }
         float l21 = (encoder->matrix_R[2][1] - l10 * l20) / l11;
         float l22 = FocMath_FastSqrt(encoder->matrix_R[2][2] - l20 * l20 - l21 * l21);
@@ -243,7 +246,7 @@ void FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, fl
             encoder->error_code |= (uint8_t)ENCODER_CHOLESKY_ERROR;
 
             FocAlg_HallEncoder_Reset(encoder);
-            return;
+            return false;
         }
 
         // 2 过渡矩阵Z LZ=P
@@ -269,33 +272,23 @@ void FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, fl
             encoder->error_code |= (uint8_t)ENCODER_DET_A_ERROR;
 
             FocAlg_HallEncoder_Reset(encoder);
-            return;
+            return false;
         }
         encoder->m11 = by / detA;
         encoder->m12 = - bx / detA;
         encoder->m21 = - ay / detA;
         encoder->m22 = ax / detA;
 
-        encoder->flash.magic = ENCODER_HALL_MAGIC;
-        encoder->flash.version = ENCODER_HALL_VERSION;
-        encoder->flash.size = sizeof(FocAlg_HallEncoder_Flash_s);
         encoder->flash.m11 = encoder->m11;
         encoder->flash.m12 = encoder->m12;
         encoder->flash.m21 = encoder->m21;
         encoder->flash.m22 = encoder->m22;
         encoder->flash.o1 = encoder->o1;
         encoder->flash.o2 = encoder->o2;
-        encoder->flash.crc32 = FocAlg_Crc32_Calc(&encoder->flash, sizeof(encoder->flash) - sizeof(encoder->flash.crc32));
 
-        if (!BspFlash_Write(FLASH_Sector_11, (uint32_t*)&encoder->flash, sizeof(encoder->flash))) {
-            encoder->error_code |= (uint8_t)ENCODER_WRITE_FLASH_ERROR;
-
-            FocAlg_HallEncoder_Reset(encoder);
-            return;
-        };
-
-        encoder->is_calibrated = true;
+        return true;
     }
+    return false;
 }
 
 void FocAlg_HallEncoder_Calc(FocAlg_HallEncoder_s* encoder, uint16_t *input) {

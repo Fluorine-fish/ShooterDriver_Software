@@ -67,7 +67,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     # Add user defined libraries
 )
 
-# 共享 APP 已有的 BSP 接口，避免两份存储格式/USB 队列实现漂移。
+# 共享 APP 已有的 CRC32 和 USB 队列实现。
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     UserFile/BootLoader.c
     UserFile/BootFlash.c
@@ -78,7 +78,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     UserFile ../UserFile/Bsp
 )
-# USB HAL、协议和 Flash 日志必须一起落在 32KB BootLoader 分区。
+# USB HAL、协议和 BootInfo 处理必须一起落在 32KB BootLoader 分区。
 foreach(target_name IN ITEMS ${CMAKE_PROJECT_NAME} STM32_Drivers USB_Device_Library)
     target_compile_options(${target_name} PRIVATE -Os)
 endforeach()
@@ -90,8 +90,8 @@ add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
     VERBATIM
 )
 
-# 临时排障：正常复位立即进入 APP，不依赖 BootInfo 或启动校验。
-option(BOOT_DEBUG_DIRECT_APP "Boot APP immediately without startup validation" ON)
+# SWD 调试可在正常复位时跳过 BootInfo，由复位入口直达 APP。
+option(BOOT_DEBUG_DIRECT_APP "Boot APP immediately without startup validation" OFF)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     BOOT_DEBUG_DIRECT_APP=$<BOOL:${BOOT_DEBUG_DIRECT_APP}>
 )

@@ -8,7 +8,6 @@
 #include "stm32f4xx_hal.h"
 #include "usb_device.h"
 #include "usbd_core.h"
-#include <string.h>
 
 extern USBD_HandleTypeDef hUsbDeviceFS;
 
@@ -17,15 +16,6 @@ extern USBD_HandleTypeDef hUsbDeviceFS;
 #endif
 
 static bool boot_requested;
-
-BspFlashResult_e BootLoader_ReadInfo(BootInfo_s *info) {
-    uint32_t length = 0U;
-    memset(info, 0xFF, sizeof(*info));
-    BspFlashResult_e result = BspFlash_ReadRecord(BSP_FLASH_KEY_BOOTINFO,
-                                                info, sizeof(*info), &length);
-    if (result == BSP_FLASH_OK && length != sizeof(*info)) return BSP_FLASH_CORRUPT;
-    return result;
-}
 
 bool BootLoader_VectorValid(uint32_t image_size) {
     if (image_size < 8U || image_size > BOOT_APP_SIZE) return false;
@@ -37,26 +27,6 @@ bool BootLoader_VectorValid(uint32_t image_size) {
     return (main_ram || ccm_ram) && (stack & 7U) == 0U &&
            (reset & 1U) != 0U && (reset & ~1U) >= BOOT_APP_ADDR + 8U &&
            (reset & ~1U) < BOOT_APP_ADDR + image_size;
-}
-
-bool BootLoader_IsBootable(void) {
-#if BOOT_DEBUG_DIRECT_APP
-    /* 临时排障：不访问 Sector 11，也不检查 APP 向量或 CRC。 */
-    return true;
-#else
-    BootInfo_s info;
-    BspFlashResult_e result = BootLoader_ReadInfo(&info);
-    if (result == BSP_FLASH_NOT_FOUND) {
-        BspFlashStatus_s status;
-        /* 仅全空 Sector 11 可以走首次 SWD 烧录路径；损坏或半写日志不能绕过。 */
-        return BspFlash_GetStatus(&status) == BSP_FLASH_OK && status.blank &&
-               BootLoader_VectorValid(BOOT_APP_SIZE);
-    }
-    return result == BSP_FLASH_OK && info.magic == BOOT_INFO_MAGIC &&
-           info.state == BOOT_STATE_VALID && info.app_addr == BOOT_APP_ADDR &&
-           BootLoader_VectorValid(info.app_size) &&
-           BootLoader_AppCrc(info.app_size) == info.app_crc32;
-#endif
 }
 
 /* 设置 MSP 后不再执行 C 栈访问；所有切换动作只在 Thread mode 中执行。 */

@@ -79,19 +79,13 @@ static IapStatus_e IapUsb_Erase(const uint8_t *data, uint16_t length) {
     uint32_t size = IapUsb_Read32(data);
     if (size < 8U || size > BOOT_APP_SIZE) return IAP_BAD_LENGTH;
     session.active = false;
-    BspFlashStatus_s status;
-    /* 一次升级至少需要 UPDATING、VALID 两条记录；先检查再动 APP。 */
-    if (BspFlash_GetStatus(&status) != BSP_FLASH_OK || status.free_slots < 2U) {
-        return IAP_FLASH_ERROR;
-    }
     session.info = (BootInfo_s){
         .magic = BOOT_INFO_MAGIC, .state = BOOT_STATE_UPDATING,
         .app_addr = BOOT_APP_ADDR, .app_size = size,
         .app_crc32 = IapUsb_Read32(data + 4U), .app_version = IapUsb_Read32(data + 8U),
         .reserved0 = UINT32_MAX, .reserved1 = UINT32_MAX
     };
-    if (BspFlash_WriteRecord(BSP_FLASH_KEY_BOOTINFO, &session.info,
-                             sizeof(session.info)) != BSP_FLASH_OK) return IAP_FLASH_ERROR;
+    if (!BootLoader_WriteInfo(&session.info)) return IAP_FLASH_ERROR;
     if (!BootLoader_EraseApp()) return IAP_FLASH_ERROR;
     session.next_offset = 0U;
     session.active = true;
@@ -132,10 +126,8 @@ static IapStatus_e IapUsb_Verify(void) {
     if (BootLoader_AppCrc(session.info.app_size) !=
         session.info.app_crc32) return IAP_CRC_ERROR;
     session.info.state = BOOT_STATE_VALID;
-    if (BspFlash_WriteRecord(BSP_FLASH_KEY_BOOTINFO, &session.info,
-                             sizeof(session.info)) != BSP_FLASH_OK) return IAP_FLASH_ERROR;
     session.active = false;
-    return IAP_OK;
+    return BootLoader_WriteInfo(&session.info) ? IAP_OK : IAP_FLASH_ERROR;
 }
 
 static void IapUsb_Dispatch(uint8_t command, const uint8_t *data, uint16_t length) {
@@ -144,11 +136,7 @@ static void IapUsb_Dispatch(uint8_t command, const uint8_t *data, uint16_t lengt
         case 0xA1: {
             BootInfo_s info;
             if (length != 0U) { result = IAP_BAD_LENGTH; break; }
-            BspFlashResult_e status = BootLoader_ReadInfo(&info);
-            if (status != BSP_FLASH_OK && status != BSP_FLASH_NOT_FOUND) {
-                result = IAP_FLASH_ERROR;
-                break;
-            }
+            BootLoader_ReadInfo(&info);
             IapUsb_Respond(command, IAP_OK, &info, sizeof(info));
             return;
         }

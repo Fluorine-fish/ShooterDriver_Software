@@ -20,8 +20,8 @@
 #define ALIGN_CNT 5000
 #define ENCODER_BLOCK_TEST_CNT 500
 #define ENCODER_CALIB_CNT 2000
-#define ENCODER_HALL_MAGIC 0x48454E43u
-#define ENCODER_HALL_VERSION 2u
+#define FLASH_MAGIC 0x48454E43u
+#define FLASH_VERSION 2u
 #define ENCODER_COMP_ANGLE (0.f)
 #define OPENLOOP_CNT 500
 #define HFI_VQ 1.5f
@@ -67,18 +67,12 @@ typedef enum {
 }FocAlg_EncoderError_e;
 
 typedef struct {
-    uint32_t magic;
-    uint16_t version;
-    uint16_t size;
-
     float m11;
     float m12;
     float m21;
     float m22;
     float o1;
     float o2;
-
-    uint32_t crc32;
 }FocAlg_HallEncoder_Flash_s;
 
 typedef struct {
@@ -236,10 +230,31 @@ typedef struct {
     float omega_e_hat;
 }FocAlg_PllSmoEEMF_s;
 
+typedef enum {
+    E_OVER_VOLTAGE = 0b1,
+    E_UNDER_VOLTAGE = 0b10,
+    E_OVER_CURRENT = 0b100,
+    E_OVER_TEMPERATURE = 0b1000,
+    E_OVER_VELOCITY = 0b10000,
+    E_ENCODER_ERROR = 0b100000,
+}Foc_Error_e;
+
 typedef struct {
     float current;
     int16_t rpm;
 }Foc_target_s;
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t size;
+
+    uint32_t tx_id;
+    uint32_t rx_id;
+    FocAlg_HallEncoder_Flash_s encoder_params;
+
+    uint32_t crc32;
+}Foc_FlashParams_s;
 
 typedef struct {
     float phase_current[3];
@@ -272,6 +287,7 @@ typedef struct {
     FocAlg_Pid_s id_controller;
     FocAlg_Pid_s iq_controller;
     FocAlg_Pid_s velocity_controller;
+    FocAlg_TargetRamper_s iq_ramper;
     FocAlg_TargetRamper_s velocity_target_ramper;
     FocAlg_PllEEMF_s pll_eemf_observer;
     FocAlg_SmoEEMF_s smo_eemf_observer;
@@ -282,6 +298,8 @@ typedef struct {
     uint16_t openloop_cnt;
 
     Foc_target_s cmd_target;
+    Foc_FlashParams_s flash_params;
+    uint8_t error_code; // 当前故障位，进入 FAULT 后保留到重新初始化
 
     float openloop_VF_target_voltage;
     float openloop_target_omega_e;
@@ -294,7 +312,10 @@ typedef struct {
 // Encoder
 void FocAlg_HallEncoder_Init(FocAlg_HallEncoder_s* encoder,
     float kp, float ki, float ka, float ts, float out_max, float error_sum_max);
-void FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, float theta_ref);
+void FocAlg_HallEncoder_ApplyCalibration(Foc_s *foc);
+
+// 返回 true 时已生成可保存的校准记录。
+bool FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, float theta_ref);
 void FocAlg_HallEncoder_Calc(FocAlg_HallEncoder_s* encoder, uint16_t *input);
 
 // CRC

@@ -27,7 +27,7 @@ void BspBoot_Poll(void) {
     if (!outputs_stopped) {
         uint32_t previous = __get_PRIMASK();
         __disable_irq();
-        /* 先禁止控制 ISR，防止状态机重新打开 MOE；USB/SysTick 继续工作。 */
+        // 禁止控制 ISR，防止状态机重新打开 MOE；USB/SysTick 继续工作。
         HAL_NVIC_DisableIRQ(ADC_IRQn);
         HAL_NVIC_DisableIRQ(TIM1_UP_TIM10_IRQn);
         HAL_NVIC_DisableIRQ(TIM2_IRQn);
@@ -44,7 +44,7 @@ void BspBoot_Poll(void) {
         outputs_stopped = true;
         request_tick = HAL_GetTick();
     }
-    /* TX 入队不等于发送完成；等待最终完成，或断连/500ms 后复位。 */
+    // TX 入队不等于发送完成；等待最终完成，或断连/500ms 后复位
     if (BspUsbVcp_IsReady() && BspUsbVcp_GetTxFree() != VCP_TX_CAPACITY &&
         HAL_GetTick() - request_tick < 500U) return;
 

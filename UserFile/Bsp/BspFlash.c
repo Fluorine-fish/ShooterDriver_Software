@@ -1,12 +1,12 @@
 /**
 *   @file BspFlash.c
-*   @brief Sector 11 按键追加日志，BootInfo 与电机参数共存
+*   @brief Sector 11 电机参数追加日志
 *   @date 2026/11/25
 *   @version 2.0
 */
 #include "BspFlash.h"
 #include "stm32f4xx_hal.h"
-#include <string.h>
+#include "string.h"
 
 #define RECORD_MAGIC 0x314C4E4AU
 #define RECORD_COMMIT 0x434F4D54U
@@ -102,7 +102,7 @@ BspFlashResult_e BspFlash_ReadRecord(uint32_t key, void *data,
         memcpy(&header, slot, sizeof(header));
         if (header.magic != RECORD_MAGIC) return BSP_FLASH_CORRUPT;
         if (!BspFlash_IsCommitted(slot)) continue;
-        /* 不回退到较旧的、可能已被替换的 BootInfo。 */
+        /* 已提交记录头损坏时不能确定最新值。 */
         if (!BspFlash_HeaderValid(&header)) return BSP_FLASH_CORRUPT;
         if (header.key == key) latest = slot;
     }

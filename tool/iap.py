@@ -11,10 +11,10 @@ import time
 import zlib
 
 APP_ADDR = 0x08008000
-APP_SIZE = 864 * 1024
+APP_SIZE = 736 * 1024
 BOOT_MAGIC = 0x434C4931
 STATUS = {0: "OK", 1: "BAD_FRAME", 2: "BAD_LENGTH", 3: "BAD_STATE",
-          4: "FLASH_ERROR（也可能是 Sector 11 已满/损坏）", 5: "CRC_ERROR",
+          4: "FLASH_ERROR", 5: "CRC_ERROR",
           6: "INVALID_APP", 7: "UNKNOWN_COMMAND"}
 
 
@@ -31,7 +31,7 @@ def make_request(command: int, payload: bytes = b"") -> bytes:
 
 def validate_firmware(data: bytes) -> None:
     if not 8 <= len(data) <= APP_SIZE:
-        raise ValueError("固件须为 8～884736 字节的原始 APP .bin")
+        raise ValueError(f"固件须为 8～{APP_SIZE} 字节的原始 APP .bin")
     stack, reset = struct.unpack_from("<II", data)
     valid_stack = (0x20000000 < stack <= 0x2001FFF8 or
                    0x10000000 < stack <= 0x10010000) and stack % 8 == 0
