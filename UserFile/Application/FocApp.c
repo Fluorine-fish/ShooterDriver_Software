@@ -139,6 +139,9 @@ static void FocApp_Update() {
     Foc.mos_temp = Adc.mos_temp;
     memcpy(&Foc.phase_current, &Adc.phase_current, sizeof(float) * 3);
     memcpy(&Foc.phase_voltage, &Adc.phase_voltage, sizeof(float) * 3);
+#ifdef AUTO_KIRCHHOFF
+    memcpy(&Foc.phase_current_kirchhoff, &Adc.phase_current_kirchhoff, sizeof(float) * 3);
+#endif
 
     // update target
     Foc.openloop_target_omega_e = debug_target_omega_e;
@@ -146,6 +149,19 @@ static void FocApp_Update() {
     Foc.openloop_IF_target_id = debug_target_id;
     Foc.openloop_IF_target_iq = debug_target_iq;
     Foc.current_controller_crossfreq = debug_current_controller_crossfreq;
+}
+
+static void FocApp_UpdateDqFeedback(void) {
+    FocAlg_ClarkeTrans(Foc.phase_current, Foc.fdb_i_alphabeta);
+    FocAlg_ClarkeTrans(Foc.phase_voltage, Foc.fdb_u_alphabeta);
+#ifdef AUTO_KIRCHHOFF
+    FocAlg_ClarkeTrans(Foc.phase_current_kirchhoff, Foc.fdb_i_alphabeta_kirchhoff);
+#endif
+    FocApp_EncoderUpdate();
+    FocAlg_ParkTrans(Foc.fdb_theta_e, Foc.fdb_i_alphabeta, Foc.fdb_i_dq);
+#ifdef AUTO_KIRCHHOFF
+    FocAlg_ParkTrans(Foc.fdb_theta_e, Foc.fdb_i_alphabeta_kirchhoff, Foc.fdb_i_dq_kirchhoff);
+#endif
 }
 
 void FocApp_InjectSvpwm_VFOpenLoop(void) {
@@ -215,13 +231,6 @@ void FocApp_IfOpenLoop(void) {
     BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
 }
 
-static void FocApp_UpdateDqFeedback(void) {
-    FocAlg_ClarkeTrans(Foc.phase_current, Foc.fdb_i_alphabeta);
-    FocAlg_ClarkeTrans(Foc.phase_voltage, Foc.fdb_u_alphabeta);
-    FocApp_EncoderUpdate();
-    FocAlg_ParkTrans(Foc.fdb_theta_e, Foc.fdb_i_alphabeta, Foc.fdb_i_dq);
-}
-
 static void FocApp_ZeroTorque() {
     FocApp_UpdateDqFeedback();
 
@@ -230,8 +239,13 @@ static void FocApp_ZeroTorque() {
     Foc.target_i_dq[0] = 0.f;
     Foc.target_i_dq[1] = 0.f;
 
+#ifdef AUTO_KIRCHHOFF
+    voltage_dq[0] = FocAlg_BackCalcPIController_Calc(&Foc.id_controller, Foc.target_i_dq[0], Foc.fdb_i_dq_kirchhoff[0]);
+    voltage_dq[1] = FocAlg_BackCalcPIController_Calc(&Foc.iq_controller, Foc.target_i_dq[1], Foc.fdb_i_dq_kirchhoff[1]);
+#elif
     voltage_dq[0] = FocAlg_BackCalcPIController_Calc(&Foc.id_controller, Foc.target_i_dq[0], Foc.fdb_i_dq[0]);
     voltage_dq[1] = FocAlg_BackCalcPIController_Calc(&Foc.iq_controller, Foc.target_i_dq[1], Foc.fdb_i_dq[1]);
+#endif
     FocAlg_DqCurrentCrossCouplingFeedforward(Foc.fdb_omega_e, Foc.motor_ls, Foc.motor_ls,
         Foc.fdb_i_dq, voltage_dq);
 
@@ -251,8 +265,13 @@ static void FocApp_TorqueControl(float iq) {
     Foc.target_i_dq[0] = 0.f;
     Foc.target_i_dq[1] = FocAlg_TargetRamper_Calc(&Foc.iq_ramper, iq);
 
+#ifdef AUTO_KIRCHHOFF
+    voltage_dq[0] = FocAlg_BackCalcPIController_Calc(&Foc.id_controller, Foc.target_i_dq[0], Foc.fdb_i_dq_kirchhoff[0]);
+    voltage_dq[1] = FocAlg_BackCalcPIController_Calc(&Foc.iq_controller, Foc.target_i_dq[1], Foc.fdb_i_dq_kirchhoff[1]);
+#elif
     voltage_dq[0] = FocAlg_BackCalcPIController_Calc(&Foc.id_controller, Foc.target_i_dq[0], Foc.fdb_i_dq[0]);
     voltage_dq[1] = FocAlg_BackCalcPIController_Calc(&Foc.iq_controller, Foc.target_i_dq[1], Foc.fdb_i_dq[1]);
+#endif
     FocAlg_DqCurrentCrossCouplingFeedforward(Foc.fdb_omega_e, Foc.motor_ls, Foc.motor_ls,
         Foc.fdb_i_dq, voltage_dq);
 
@@ -464,7 +483,7 @@ static void FocApp_UpdateErrorCode(void) {
 void State_Reset(void) {
     foc_state.state = APP_STATE_RESET;
 
-    BspAdc_UpdateData();
+    BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
 
     FocBsp_GreenLedON();
@@ -487,7 +506,7 @@ void State_Init(void) {
 
     foc_state.state = APP_STATE_INIT;
 
-    BspAdc_UpdateData();
+    BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
 
     FocBsp_BlueLedON();
@@ -559,7 +578,7 @@ void State_Init(void) {
 void State_Ready(void) {
     foc_state.state = APP_STATE_READY;
 
-    BspAdc_UpdateData();
+    BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
 
     FocBsp_BlueLedON();
@@ -578,7 +597,7 @@ void State_Ready(void) {
 void State_Calib(void) {
     foc_state.state = APP_STATE_CALIB;
 
-    BspAdc_UpdateData();
+    BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
 
     FocBsp_BlueLedON();
@@ -619,7 +638,7 @@ void State_Calib(void) {
 void State_Align(void) {
     foc_state.state = APP_STATE_ALIGN;
 
-    BspAdc_UpdateData();
+    BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
 
     FocBsp_BlueLedON();
@@ -650,11 +669,11 @@ void State_Align(void) {
 void State_Run(void) {
     foc_state.state = APP_STATE_RUN;
 
-    BspAdc_UpdateData();
+    BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
 
     // 写入完成前留在 FLASH，避免故障鸣叫重新打开 PWM。
-    if (flash_write_state == BSP_FLASH_WRITING) {
+    if (flash_write_state != BSP_FLASH_WRITING) {
         FocApp_UpdateErrorCode();
         if (Foc.error_code != 0) {
             foc_state.event = APP_EVENT_FAULT;
@@ -671,7 +690,7 @@ static uint32_t fault_cnt = 0;
 void State_Fault(void) {
     foc_state.state = APP_STATE_FAULT;
 
-    BspAdc_UpdateData();
+    BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
 
     FocBsp_BlueLedOFF();
@@ -685,6 +704,9 @@ void State_Fault(void) {
     // 故障期间仍刷新采样变换，不能继续使用进入故障前的 alpha/beta 电流。
     FocAlg_ClarkeTrans(Foc.phase_current, Foc.fdb_i_alphabeta);
     FocAlg_ClarkeTrans(Foc.phase_voltage, Foc.fdb_u_alphabeta);
+#ifdef AUTO_KIRCHHOFF
+    FocAlg_ClarkeTrans(Foc.phase_current_kirchhoff, Foc.fdb_i_alphabeta_kirchhoff);
+#endif
     if (Foc.encoder.error_code == 0 && Foc.encoder.is_calibrated) {
         FocApp_EncoderUpdate();
     } else {
@@ -697,6 +719,9 @@ void State_Fault(void) {
         Foc.fdb_theta_m = 0.f;
     }
     FocAlg_ParkTrans(Foc.fdb_theta_e, Foc.fdb_i_alphabeta, Foc.fdb_i_dq);
+#ifdef AUTO_KIRCHHOFF
+    FocAlg_ParkTrans(Foc.fdb_theta_e, Foc.fdb_i_alphabeta_kirchhoff, Foc.fdb_i_dq_kirchhoff);
+#endif
 
     // 闭环控制器已停用，清掉历史目标、积分和电压输出，仅刷新测量反馈。
     FocApp_ClearController();

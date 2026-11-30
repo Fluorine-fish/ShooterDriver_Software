@@ -11,9 +11,10 @@
 #define VESC_F4_FOC_H
 
 // #define ENCODER_NEED_CALIB
+#define AUTO_KIRCHHOFF
 
 #define UVLO 7.f
-#define OVLO 26.f
+#define OVLO 30.f
 #define OVER_TEMP 80.f
 #define OVER_CURRENT 15.f
 
@@ -26,6 +27,6 @@
 
 #define MAX_MECH_RPM 12000.f                   // 机械转速上限
 #define MAX_MECH_ACC_RPM_PER_S 15000.f        // 机械加速度上限
-#define IQ_TARGET_RAMP_RATE 600.f              // A/s，限制力矩目标变化率
+#define IQ_TARGET_RAMP_RATE 50.f              // A/s，限制力矩目标变化率
 
 #endif //VESC_F4_FOC_H

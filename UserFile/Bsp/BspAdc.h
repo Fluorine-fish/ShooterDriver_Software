@@ -25,6 +25,7 @@ typedef struct {
 typedef struct {
     BspAdc_RawData_t raw_data;
     float phase_current[3];
+    float phase_current_kirchhoff[3];
     float phase_voltage[3];
     float vbus;
     float mos_temp;
@@ -37,7 +38,7 @@ typedef struct {
 }BspAdc_s;
 
 void BspAdc_Init(void);
-void BspAdc_UpdateData(void);
+void BspAdc_UpdateData(float* duty);
 void BspAdc_UpdateMosTemp(void);
 void BspAdc_InjectedStart_Callback(void);
 void BspAdc_InjectedComplete_Callback(void);

@@ -258,6 +258,7 @@ typedef struct {
 
 typedef struct {
     float phase_current[3];
+    float phase_current_kirchhoff[3];
     float phase_voltage[3];
     float vbus;
     float mos_temp;
@@ -274,6 +275,8 @@ typedef struct {
     float fdb_u_alphabeta[2]; // V
     float fdb_i_alphabeta[2]; // A
     float fdb_i_dq[2];        // A
+    float fdb_i_alphabeta_kirchhoff[2]; // A
+    float fdb_i_dq_kirchhoff[2];        // A
     float fdb_omega_e;        // 电角速度，rad/s
     float fdb_omega_m;        // 机械角速度，rad/s
     float fdb_rpm;            // 机械转速，RPM

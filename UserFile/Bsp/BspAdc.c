@@ -6,8 +6,10 @@
 *   @version 1.0
 *   @note
 */
+#include "string.h"
 #include "BspAdc.h"
 #include "FocApp.h"
+#include "Foc.h"
 #include "adc.h"
 #include "tim.h"
 #include "math.h"
@@ -28,7 +30,7 @@ void BspAdc_Init(void) {
     Adc.frame_pending = false;
 }
 
-void BspAdc_UpdateData(void) {
+void BspAdc_UpdateData(float* duty) {
     // Update Raw Data
     Adc.raw_data.current_raw[0] = hadc1.Instance->JDR1;
     Adc.raw_data.current_raw[1] = hadc2.Instance->JDR1;
@@ -55,6 +57,21 @@ void BspAdc_UpdateData(void) {
             / 4096.f * 3.3f / 0.005f / 20.f;
         Adc.phase_current[2] = ((float)Adc.raw_data.current_raw[2] - (float)Adc.raw_data.current_adc_offset[2])
             / 4096.f * 3.3f / 0.005f / 20.f;
+
+#ifdef AUTO_KIRCHHOFF
+        uint8_t max = 0;
+        if (duty[max] > duty[1]) max = 1;
+        if (duty[max] > duty[2]) max = 2;
+
+        memcpy(Adc.phase_current_kirchhoff, Adc.phase_current, sizeof(Adc.phase_current));
+        Adc.phase_current_kirchhoff[max] = 0;
+        for (uint8_t i = 0; i < 3; i++) {
+            if (i != max) {
+                Adc.phase_current_kirchhoff[max] -= Adc.phase_current_kirchhoff[i];
+            }
+        }
+
+#endif
     }
 }
 

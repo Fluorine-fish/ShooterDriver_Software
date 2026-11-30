@@ -483,8 +483,14 @@ void FocAlg_DqCurrentCrossCouplingFeedforward(float omega_e, float ld, float lq,
 
 void FocAlg_VoltageCurrentConstructOpenLoop(Foc_s *foc) {
     FocAlg_ClarkeTrans(foc->phase_current, foc->fdb_i_alphabeta);
+#ifdef AUTO_KIRCHHOFF
+    FocAlg_ClarkeTrans(foc->phase_current_kirchhoff, foc->fdb_i_alphabeta_kirchhoff);
+#endif
     FocAlg_ParkTrans(foc->theta_e, foc->fdb_i_alphabeta, foc->fdb_i_dq);
     FocAlg_ClarkeTrans(foc->phase_voltage, foc->fdb_u_alphabeta);
+#ifdef AUTO_KIRCHHOFF
+    FocAlg_ParkTrans(foc->fdb_theta_e, foc->fdb_i_alphabeta_kirchhoff, foc->fdb_i_dq_kirchhoff);
+#endif
 }
 
 void FocAlg_ZeroInjectSvpwm(Foc_s *foc, float* u_alphabeta) {
