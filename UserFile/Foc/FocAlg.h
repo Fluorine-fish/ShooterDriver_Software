@@ -76,6 +76,14 @@ typedef struct {
 }FocAlg_HallEncoder_Flash_s;
 
 typedef struct {
+    float start_omega_e;
+    float full_comp_omega_e;
+    float delay_time_us;
+
+    bool is_comp_enable;
+}FocAlg_HallEncoder_DelayComp_s;
+
+typedef struct {
     uint16_t calib_cnt;
     uint8_t fault_cnt;
     float matrix_P[3][2];
@@ -94,6 +102,7 @@ typedef struct {
     float theta_e_hat;
     FocAlg_SinCosPll_s pll;
     FocAlg_HallEncoder_Flash_s flash;
+    FocAlg_HallEncoder_DelayComp_s delay_comp;
 
     uint8_t delta_cnt;
     uint8_t index;
@@ -134,7 +143,8 @@ typedef struct {
 }FocAlg_FirstOrderLowPassFilter_s;
 
 typedef struct {
-    float slope;
+    float acc_slope;
+    float dec_slope;
     float dt;
 
     float target;
@@ -324,7 +334,9 @@ typedef struct {
 void FocAlg_HallEncoder_Init(FocAlg_HallEncoder_s* encoder,
     float kp, float ki, float ka, float ts, float out_max, float error_sum_max);
 void FocAlg_HallEncoder_ApplyCalibration(Foc_s *foc);
-
+void FocAlg_HallEncoder_DelayComp_Init(FocAlg_HallEncoder_DelayComp_s* comp,
+    bool is_comp_enable, float start_speed_rpm, float full_comp_speed_rpm, float delay_time_us);
+float FocAlg_HallEncoder_DelayComp_Calc(FocAlg_HallEncoder_DelayComp_s* comp, float theta_e, float omega_e);
 // 返回 true 时已生成可保存的校准记录。
 bool FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, float theta_ref);
 void FocAlg_HallEncoder_Calc(FocAlg_HallEncoder_s* encoder, uint16_t *input);
@@ -356,7 +368,7 @@ void FocAlg_BackCalcPIController_Init(FocAlg_Pid_s *pid,
         float kp, float ki, float ka, float dt, float out_max, float i_max);
 float FocAlg_BackCalcPIController_Calc(FocAlg_Pid_s *pid, float target, float fdb);
 void FocAlg_BackCalaPIController_Clear(FocAlg_Pid_s *pid);
-void FocAlg_TargetRamper_Init(FocAlg_TargetRamper_s* ramper, float slope, float dt, float initial_target);
+void FocAlg_TargetRamper_Init(FocAlg_TargetRamper_s* ramper, float acc_slope, float dec_slope, float dt, float initial_target);
 float FocAlg_TargetRamper_Calc(FocAlg_TargetRamper_s* ramper, float target);
 void FocAlg_TargetRamper_Clear(FocAlg_TargetRamper_s* ramper);
 

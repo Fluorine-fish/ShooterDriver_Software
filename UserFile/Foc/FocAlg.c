@@ -140,6 +140,43 @@ void FocAlg_HallEncoder_ApplyCalibration(Foc_s *foc) {
     encoder->is_calibrated = true;
 }
 
+void FocAlg_HallEncoder_DelayComp_Init(FocAlg_HallEncoder_DelayComp_s* comp,
+    bool is_comp_enable, float start_speed_rpm, float full_comp_speed_rpm, float delay_time_us) {
+    if (comp == NULL) return;
+
+    comp->start_omega_e = start_speed_rpm / 60.f * DOUBLE_PI * MOTOR_POLE_PAIRS;
+    comp->full_comp_omega_e = full_comp_speed_rpm / 60.f * DOUBLE_PI * MOTOR_POLE_PAIRS;
+    comp->delay_time_us = delay_time_us;
+
+    const float maxspeed = MAX_MECH_RPM / 60.f * DOUBLE_PI * MOTOR_POLE_PAIRS;
+
+    if (comp->full_comp_omega_e > maxspeed)  comp->full_comp_omega_e = maxspeed;
+    if (comp->start_omega_e > maxspeed)  comp->start_omega_e = maxspeed;
+    if (comp->full_comp_omega_e < comp->start_omega_e) comp->full_comp_omega_e = comp->start_omega_e;
+
+    comp->is_comp_enable = is_comp_enable;
+}
+
+float FocAlg_HallEncoder_DelayComp_Calc(FocAlg_HallEncoder_DelayComp_s* comp, float theta_e, float omega_e) {
+    if (comp == NULL || !comp->is_comp_enable) return theta_e;
+
+    float abs_speed = FOCMATH_ABS(omega_e);
+    if (abs_speed < comp->start_omega_e) {
+        return theta_e;
+    }else {
+        float gain = 0;
+        if (abs_speed < comp->full_comp_omega_e) gain = (abs_speed - comp->start_omega_e) / (comp->full_comp_omega_e - comp->start_omega_e);
+        else gain = 1.f;
+
+        theta_e += gain * comp->delay_time_us * omega_e * 1e-6f;
+
+        if (theta_e > DOUBLE_PI) theta_e -= DOUBLE_PI;
+        if (theta_e < 0) theta_e += DOUBLE_PI;
+
+        return theta_e;
+    }
+}
+
 bool FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, float theta_ref) {
     if (encoder == NULL || encoder->is_calibrated) return false;
 
@@ -622,9 +659,10 @@ void FocAlg_BackCalaPIController_Clear(FocAlg_Pid_s *pid) {
     pid->delta_out = 0.f;
 }
 
-void FocAlg_TargetRamper_Init(FocAlg_TargetRamper_s* ramper, float slope, float dt, float initial_target) {
+void FocAlg_TargetRamper_Init(FocAlg_TargetRamper_s* ramper, float acc_slope, float dec_slope, float dt, float initial_target) {
     if (ramper == NULL) return;
-    ramper->slope = slope;
+    ramper->acc_slope = acc_slope;
+    ramper->dec_slope = dec_slope;
     ramper->dt = dt;
 
     ramper->target = initial_target;
@@ -633,14 +671,20 @@ void FocAlg_TargetRamper_Init(FocAlg_TargetRamper_s* ramper, float slope, float 
 }
 
 float FocAlg_TargetRamper_Calc(FocAlg_TargetRamper_s* ramper, float target) {
-    float delta = target-ramper->last_out;
+    const float previous = ramper->last_out;
+    ramper->target = target;
 
-    if (FOCMATH_ABS(delta) < ramper->slope * ramper->dt ) {
-        ramper->out = target;
-    }else {
-        ramper->out += delta / FOCMATH_ABS(delta) * ramper->slope * ramper->dt;
+    // 换向先回零，下一帧再按加载斜率建立反向电流。
+    if (previous * target < 0.0f) {
+        target = 0.0f;
     }
 
+    const bool unloading = FOCMATH_ABS(target) < FOCMATH_ABS(previous);
+    const float slope = unloading ? ramper->dec_slope : ramper->acc_slope;
+    const float max_step = slope * ramper->dt;
+    const float delta = target - previous;
+
+    ramper->out = previous + FocMath_Clamp(delta, -max_step, max_step);
     ramper->last_out = ramper->out;
     return ramper->out;
 }

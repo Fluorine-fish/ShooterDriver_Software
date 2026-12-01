@@ -13,7 +13,7 @@
 #define CALIB_CNT 10000.f
 #define ENCODER_CALIB_OMEGA 40.f
 #define ENCODER_CALIB_OPENLOOP_VOLTAGE 0.9f
-#define CURRENT_CONTROLLER_CROSS_FREQ 500.f // Hz
+#define CURRENT_CONTROLLER_CROSS_FREQ 450.f // Hz
 
 #define PLL_ZETA 0.707f
 #define PLL_FREQ 100.f                         // Hz
@@ -22,6 +22,10 @@
 #define SPEED_LOOP_FREQ 1000.f                // Hz
 #define SPEED_LOOP_DT (1.f / SPEED_LOOP_FREQ)
 #define SPEED_FILTER_CUTOFF_FREQ 50.f // Hz
+
+#define SPEED_COMP_START_SPEED_RPM 2000.f
+#define SPEED_COMP_FULL_SPEED_RPM 8000.f
+#define SPEED_COMP_DELAY_US 40.f
 
 typedef void (*StateFunc)(void);
 

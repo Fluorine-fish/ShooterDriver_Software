@@ -115,6 +115,7 @@ static void FocApp_EncoderCalibrate() {
     encoder_cali_cnt = (encoder_cali_cnt > 9) ? 0 : encoder_cali_cnt + 1;
 }
 
+static volatile float debug_uncomp_theta_e = 0.f;
 static void FocApp_EncoderUpdate() {
     FocAlg_HallEncoder_Calc(&Foc.encoder, Adc.raw_data.encoder_raw);
     // 当前编码器标定和PLL使用电角度，PLL输出实际为电角速度
@@ -127,7 +128,8 @@ static void FocApp_EncoderUpdate() {
         if (fdb_theta_e < 0) fdb_theta_e += DOUBLE_PI;
         else if (fdb_theta_e > DOUBLE_PI) fdb_theta_e -= DOUBLE_PI;
     }
-    Foc.fdb_theta_e = Foc.encoder.theta_e_hat;
+    debug_uncomp_theta_e =  Foc.fdb_omega_e;
+    Foc.fdb_theta_e = FocAlg_HallEncoder_DelayComp_Calc(&Foc.encoder.delay_comp, Foc.encoder.theta_e_hat, Foc.fdb_omega_e);
     Foc.fdb_theta_m += Foc.encoder.pll.theta_e_delta / MOTOR_POLE_PAIRS;
     if (Foc.fdb_theta_m >= DOUBLE_PI) Foc.fdb_theta_m -= DOUBLE_PI;
     else if (Foc.fdb_theta_m < 0) Foc.fdb_theta_m += DOUBLE_PI;
@@ -541,6 +543,8 @@ void State_Init(void) {
         MOTOR_DT,
         MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS,
         ((MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS) / (PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI)));
+    FocAlg_HallEncoder_DelayComp_Init(&Foc.encoder.delay_comp,
+        true, SPEED_COMP_START_SPEED_RPM, SPEED_COMP_FULL_SPEED_RPM, SPEED_COMP_DELAY_US);
 #ifndef ENCODER_NEED_CALIB
     FocAlg_HallEncoder_ApplyCalibration(&Foc);
 #endif
@@ -559,7 +563,8 @@ void State_Init(void) {
     Foc.vbus * INV_SQRT3 * 0.9f / (Foc.current_controller_crossfreq * DOUBLE_PI * Foc.motor_rs));
     FocAlg_BackCalcPIController_Init(&Foc.velocity_controller,
         0.005f, 0.02f, 1.0f / 0.05f, SPEED_LOOP_DT, 10.0f, 10.0f / 0.05f);
-    FocAlg_TargetRamper_Init(&Foc.velocity_target_ramper,MAX_MECH_ACC_RPM_PER_S / 60.f * DOUBLE_PI * Foc.motor_polepairs,
+        FocAlg_TargetRamper_Init(&Foc.velocity_target_ramper, MAX_MECH_ACC_RPM_PER_S / 60.f * DOUBLE_PI * Foc.motor_polepairs,
+    MAX_MECH_ACC_RPM_PER_S / 60.f * DOUBLE_PI * Foc.motor_polepairs,
         SPEED_LOOP_DT, 0.f);
 
     FocAlg_PllEEMF_Init(&Foc.pll_eemf_observer, Foc.motor_rs, Foc.motor_ls, Foc.dt,
@@ -577,7 +582,7 @@ void State_Init(void) {
     FocAlg_FirstOrderLowPassFilter_Init(&Foc.speed_filter,
         SPEED_FILTER_CUTOFF_FREQ, SPEED_LOOP_DT);
 
-    FocAlg_TargetRamper_Init(&Foc.iq_ramper, IQ_TARGET_RAMP_RATE, MOTOR_DT, 0);
+    FocAlg_TargetRamper_Init(&Foc.iq_ramper, IQ_TARGET_RAMP_ACC_RATE, IQ_TARGET_RAMP_DEC_RATE, MOTOR_DT, 0);
 
     foc_state.event = APP_EVENT_INIT_DONE;
 }
