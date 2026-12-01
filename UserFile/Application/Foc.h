@@ -28,7 +28,7 @@
 
 #define MAX_MECH_RPM 12000.f                  // 机械转速上限
 #define MAX_MECH_ACC_RPM_PER_S 15000.f        // 机械加速度上限
-#define IQ_TARGET_RAMP_ACC_RATE 200.f         // A/s，限制力矩目标绝对值上升变化率
-#define IQ_TARGET_RAMP_DEC_RATE 2000.f        // A/s，限制力矩目标绝对值下降变化率
+#define IQ_TARGET_RAMP_ACC_RATE 180.f         // A/s，限制力矩目标绝对值上升变化率
+#define IQ_TARGET_RAMP_DEC_RATE 1800.f        // A/s，限制力矩目标绝对值下降变化率
 
 #endif //VESC_F4_FOC_H
