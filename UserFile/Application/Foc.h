@@ -21,14 +21,33 @@
 
 #define CAN_TIMEOUT_MS 500
 
+// #define M2006
+#define M3508
+
+#ifdef M2006
 #define MOTOR_RS 0.2305f
 #define MOTOR_LS 32.11e-6f
 #define MOTOR_POLE_PAIRS 7.f
+
+#define CURRENT_CONTROLLER_CROSS_FREQ 800.f // Hz
+
+#define IQ_TARGET_RAMP_ACC_RATE 180.f         // A/s，限制力矩目标绝对值上升变化率
+#define IQ_TARGET_RAMP_DEC_RATE 1800.f        // A/s，限制力矩目标绝对值下降变化率
+#elif defined(M3508)
+#define MOTOR_RS 0.097f
+#define MOTOR_LS 0.0485e-3f
+#define MOTOR_POLE_PAIRS 7.f
+
+#define CURRENT_CONTROLLER_CROSS_FREQ 450.f // Hz
+
+#define IQ_TARGET_RAMP_ACC_RATE 150.f         // A/s，限制力矩目标绝对值上升变化率
+#define IQ_TARGET_RAMP_DEC_RATE 1800.f        // A/s，限制力矩目标绝对值下降变化率
+#endif
 #define MOTOR_DT (1 / 20000.f)
+
+#define SPEED_COMP_DELAY_US 0.f
 
 #define MAX_MECH_RPM 12000.f                  // 机械转速上限
 #define MAX_MECH_ACC_RPM_PER_S 15000.f        // 机械加速度上限
-#define IQ_TARGET_RAMP_ACC_RATE 180.f         // A/s，限制力矩目标绝对值上升变化率
-#define IQ_TARGET_RAMP_DEC_RATE 1800.f        // A/s，限制力矩目标绝对值下降变化率
 
 #endif //VESC_F4_FOC_H

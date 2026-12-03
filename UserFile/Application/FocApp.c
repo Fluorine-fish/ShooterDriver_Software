@@ -23,7 +23,7 @@ extern BspAdc_s Adc;
 extern BspCan_s Can1;
 Foc_s Foc = {.error_code = 0};
 
-float debug_target_voltage = 1.6f;
+float debug_target_voltage = 0.6f;
 float debug_target_omega_e = 200.f;
 float debug_target_id = 0.0f;
 float debug_target_iq = 0.4f;
@@ -150,7 +150,7 @@ static void FocApp_Update() {
     Foc.openloop_VF_target_voltage = debug_target_voltage;
     Foc.openloop_IF_target_id = debug_target_id;
     Foc.openloop_IF_target_iq = debug_target_iq;
-    Foc.current_controller_crossfreq = debug_current_controller_crossfreq;
+    Foc.current_controller_crossfreq = CURRENT_CONTROLLER_CROSS_FREQ;
 }
 
 static void FocApp_UpdateDqFeedback(void) {
