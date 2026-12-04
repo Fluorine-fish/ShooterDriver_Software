@@ -22,7 +22,14 @@
 #define ENCODER_CALIB_CNT 2000
 #define FLASH_MAGIC 0x48454E43u
 #define FLASH_VERSION 2u
+
 #define ENCODER_COMP_ANGLE (0.f)
+#define ENCODER_DISCONNECT_RAWDATA_THRESHOLD 260
+#define ENCODER_DISCONNECT_WINDOW_SIZE 16
+#define ENCODER_DISCONNECT_LOW_RATIO_PERCENT 80
+#define ENCODER_DISCONNECT_TIMEOUT_MS 200
+#define ENCODER_DISCONNECT_RECOVERY_HIGH_CNT 12
+
 #define OPENLOOP_CNT 500
 #define HFI_VQ 1.5f
 
@@ -64,6 +71,7 @@ typedef enum {
     ENCODER_CHOLESKY_ERROR = 0b1000,
     ENCODER_DET_A_ERROR = 0b10000,
     ENCODER_WRITE_FLASH_ERROR = 0b100000,
+    ENCODER_DISCONNECT_ERROR = 0b1000000,
 }FocAlg_EncoderError_e;
 
 typedef struct {
@@ -82,6 +90,15 @@ typedef struct {
 
     bool is_comp_enable;
 }FocAlg_HallEncoder_DelayComp_s;
+
+typedef struct {
+    uint32_t timeout_cnt;
+    uint32_t disconnect_cnt[2];
+    uint8_t low_data[2][ENCODER_DISCONNECT_WINDOW_SIZE];
+    uint8_t low_cnt[2];
+    uint8_t index;
+    bool is_full;
+}FocAlg_HallEncoder_DisconnectDaemon_s;
 
 typedef struct {
     uint16_t calib_cnt;
@@ -103,6 +120,7 @@ typedef struct {
     FocAlg_SinCosPll_s pll;
     FocAlg_HallEncoder_Flash_s flash;
     FocAlg_HallEncoder_DelayComp_s delay_comp;
+    FocAlg_HallEncoder_DisconnectDaemon_s disconnect_daemon;
 
     uint8_t delta_cnt;
     uint8_t index;
@@ -333,10 +351,13 @@ typedef struct {
 // Encoder
 void FocAlg_HallEncoder_Init(FocAlg_HallEncoder_s* encoder,
     float kp, float ki, float ka, float ts, float out_max, float error_sum_max);
+void FocAlg_HallEncoder_ResetFeedback(FocAlg_HallEncoder_s* encoder);
 void FocAlg_HallEncoder_ApplyCalibration(Foc_s *foc);
 void FocAlg_HallEncoder_DelayComp_Init(FocAlg_HallEncoder_DelayComp_s* comp,
     bool is_comp_enable, float start_speed_rpm, float full_comp_speed_rpm, float delay_time_us);
 float FocAlg_HallEncoder_DelayComp_Calc(FocAlg_HallEncoder_DelayComp_s* comp, float theta_e, float omega_e);
+void FocAlg_HallEncoder_DisconnectDaemon_Init(FocAlg_HallEncoder_DisconnectDaemon_s* daemon, uint16_t dt_us);
+bool FocAlg_HallEncoder_DisconnectDaemon_Check(FocAlg_HallEncoder_s* encoder, uint16_t* input);
 // 返回 true 时已生成可保存的校准记录。
 bool FocAlg_HallEncoder_Calib(FocAlg_HallEncoder_s* encoder, uint16_t *input, float theta_ref);
 void FocAlg_HallEncoder_Calc(FocAlg_HallEncoder_s* encoder, uint16_t *input);

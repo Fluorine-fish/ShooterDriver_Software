@@ -305,6 +305,18 @@ static void FocApp_BeepStartUpCharm() {
     BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
 }
 
+static void FocApp_BeepError(void) {
+    float voltage_dq[2] = {0.0f, FocAlg_Hfi_AlarmChime(MOTOR_DT)};
+    float voltage_alphabeta[2];
+
+    FocAlg_DqVoltageVectorClamp(&Foc, voltage_dq);
+    FocAlg_InvParkTrans(0.0f, voltage_dq, voltage_alphabeta);
+    FocAlg_ZeroInjectSvpwm(&Foc, voltage_alphabeta);
+
+    BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
+    BspTimer_RecoverPWM();
+}
+
 static void FocApp_ClearController() {
     FocAlg_BackCalaPIController_Clear(&Foc.iq_controller);
     FocAlg_BackCalaPIController_Clear(&Foc.id_controller);
@@ -467,10 +479,19 @@ FocApp_StateMachine_s foc_state ={
     .event = APP_EVENT_RESET,
 };
 
+static void FocApp_UpdateEncoderDisconnect(void) {
+    if (FocAlg_HallEncoder_DisconnectDaemon_Check(&Foc.encoder, Adc.raw_data.encoder_raw) &&
+        (Foc.encoder.error_code & ENCODER_DISCONNECT_ERROR) == 0) {
+        Foc.encoder.error_code |= ENCODER_DISCONNECT_ERROR;
+        FocAlg_HallEncoder_ResetFeedback(&Foc.encoder);
+    }
+}
+
 static uint16_t over_current_cnt = 0;
 static void FocApp_UpdateErrorCode(void) {
     uint8_t error_code = 0;
 
+    FocApp_UpdateEncoderDisconnect();
     if (foc_boot_finished && (FOCMATH_ABS(Foc.fdb_i_dq[0]) > OVER_CURRENT || FOCMATH_ABS(Foc.fdb_i_dq[1]) > OVER_CURRENT)) {
         over_current_cnt += 1;
         if (over_current_cnt >= (OVER_CURRENT_US + 49U) / 50U) {
@@ -545,6 +566,7 @@ void State_Init(void) {
         ((MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS) / (PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI)));
     FocAlg_HallEncoder_DelayComp_Init(&Foc.encoder.delay_comp,
         true, SPEED_COMP_START_SPEED_RPM, SPEED_COMP_FULL_SPEED_RPM, SPEED_COMP_DELAY_US);
+    FocAlg_HallEncoder_DisconnectDaemon_Init(&Foc.encoder.disconnect_daemon, 50);
 #ifndef ENCODER_NEED_CALIB
     FocAlg_HallEncoder_ApplyCalibration(&Foc);
 #endif
@@ -599,7 +621,9 @@ void State_Ready(void) {
     BspTimer_EnablePWM();
 
     FocApp_UpdateErrorCode();
-    if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) == 0) {
+    if (Foc.encoder.error_code & ENCODER_DISCONNECT_ERROR) {
+        foc_state.event = APP_EVENT_FAULT;
+    }else if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) == 0) {
         foc_state.event = APP_EVENT_APP_ON;
     }else {
         foc_state.event = APP_EVENT_APP_OFF;
@@ -616,7 +640,8 @@ void State_Calib(void) {
     FocBsp_GreenLedOFF();
 
     FocApp_UpdateErrorCode();
-    if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) != 0) {
+    if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) != 0 ||
+        (Foc.encoder.error_code & ENCODER_DISCONNECT_ERROR) != 0) {
         foc_state.event = APP_EVENT_FAULT;
         return;
     }
@@ -657,7 +682,8 @@ void State_Align(void) {
     FocBsp_GreenLedOFF();
 
     FocApp_UpdateErrorCode();
-    if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) != 0) {
+    if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) != 0 ||
+        (Foc.encoder.error_code & ENCODER_DISCONNECT_ERROR) != 0) {
         foc_state.event = APP_EVENT_FAULT;
         return;
     }
@@ -699,11 +725,26 @@ void State_Run(void) {
 }
 
 static uint32_t fault_cnt = 0;
+static uint16_t encoder_alarm_clear_cnt = 0;
 void State_Fault(void) {
     foc_state.state = APP_STATE_FAULT;
 
     BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
+    FocApp_UpdateEncoderDisconnect();
+
+    bool encoder_disconnected = (Foc.encoder.error_code & ENCODER_DISCONNECT_ERROR) != 0;
+    uint8_t encoder_errors = Foc.encoder.error_code & (uint8_t)~ENCODER_DISCONNECT_ERROR;
+    bool encoder_recovered = !encoder_disconnected;
+    if (encoder_disconnected) {
+        Foc.error_code |= E_ENCODER_ERROR;
+        const FocAlg_HallEncoder_DisconnectDaemon_s* daemon = &Foc.encoder.disconnect_daemon;
+        const uint8_t max_low_cnt = ENCODER_DISCONNECT_WINDOW_SIZE - ENCODER_DISCONNECT_RECOVERY_HIGH_CNT;
+        encoder_recovered = daemon->is_full && daemon->low_cnt[0] <= max_low_cnt && daemon->low_cnt[1] <= max_low_cnt;
+        if (!encoder_recovered && Foc.encoder.pll.is_angle_initialized) {
+            FocAlg_HallEncoder_ResetFeedback(&Foc.encoder);
+        }
+    }
 
     FocBsp_BlueLedOFF();
     FocBsp_GreenLedOFF();
@@ -719,10 +760,10 @@ void State_Fault(void) {
 #ifdef AUTO_KIRCHHOFF
     FocAlg_ClarkeTrans(Foc.phase_current_kirchhoff, Foc.fdb_i_alphabeta_kirchhoff);
 #endif
-    if (Foc.encoder.error_code == 0 && Foc.encoder.is_calibrated) {
+    if (encoder_recovered && encoder_errors == 0 && Foc.encoder.is_calibrated) {
         FocApp_EncoderUpdate();
     } else {
-        // 编码器失效时转速/角度无效；电流按报警输出的固定零角度坐标系显示。
+        // 编码器失效时转速和角度无效，电流按固定零角度坐标系显示。
         Foc.fdb_omega_e = 0.f;
         Foc.fdb_omega_m = 0.f;
         Foc.fdb_rpm = 0.f;
@@ -745,12 +786,17 @@ void State_Fault(void) {
     Foc.iq_controller.error = -Foc.iq_controller.fdb;
     Foc.velocity_controller.error = -Foc.velocity_controller.fdb;
 
+    bool fault_limits_ok = Adc.vbus < OVLO && Adc.vbus > UVLO && Adc.mos_temp < OVER_TEMP
+        && FOCMATH_ABS(Foc.fdb_rpm) < MAX_MECH_RPM
+        && !(FOCMATH_ABS(Foc.fdb_i_dq[0]) > OVER_CURRENT || FOCMATH_ABS(Foc.fdb_i_dq[1]) > OVER_CURRENT);
+
     // 连续采样正常后恢复，触发故障时的错误码保留到 State_Init。
-    if(Adc.vbus < OVLO && Adc.vbus > UVLO && Adc.mos_temp < OVER_TEMP
-        && Foc.encoder.error_code == 0 && FOCMATH_ABS(Foc.fdb_rpm) < MAX_MECH_RPM
-        && !(FOCMATH_ABS(Foc.fdb_i_dq[0]) > OVER_CURRENT || FOCMATH_ABS(Foc.fdb_i_dq[1]) > OVER_CURRENT)) {
+    if (fault_limits_ok && encoder_recovered && encoder_errors == 0) {
         if (++fault_cnt >= 20000) {
             fault_cnt = 0;
+            encoder_alarm_clear_cnt = 0;
+            FocApp_DisableOutput();
+            BspTimer_DisablePWM();
             foc_state.event = APP_EVENT_FAULT_CLEAR;
             return;
         }
@@ -758,16 +804,18 @@ void State_Fault(void) {
         fault_cnt = 0;
     }
 
-    if (Foc.encoder.error_code != 0U) {
-        float voltage_dq[2] = {0.0f, FocAlg_Hfi_AlarmChime(MOTOR_DT)};
-        float voltage_alphabeta[2];
+    bool encoder_alarm = Foc.error_code == E_ENCODER_ERROR;
+    if (encoder_disconnected && Foc.error_code == (E_ENCODER_ERROR | E_OVER_CURRENT) && fault_limits_ok) {
+        // 保留过流故障记录，等电流稳定回落后再允许断线鸣叫。
+        const uint16_t clear_cnt = (OVER_CURRENT_US + 49U) / 50U;
+        if (encoder_alarm_clear_cnt < clear_cnt) encoder_alarm_clear_cnt++;
+        encoder_alarm = encoder_alarm_clear_cnt >= clear_cnt;
+    }else {
+        encoder_alarm_clear_cnt = 0;
+    }
 
-        FocAlg_DqVoltageVectorClamp(&Foc, voltage_dq);
-        FocAlg_InvParkTrans(0.0f, voltage_dq, voltage_alphabeta);
-        FocAlg_ZeroInjectSvpwm(&Foc, voltage_alphabeta);
-
-        BspTimer_RecoverPWM();
-        BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
+    if (encoder_alarm && fault_limits_ok) {
+        FocApp_BeepError();
     } else {
         FocApp_DisableOutput();
         BspTimer_DisablePWM();

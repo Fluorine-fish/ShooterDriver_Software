@@ -110,6 +110,24 @@ static void FocAlg_HallEncoder_Reset(FocAlg_HallEncoder_s* encoder) {
     encoder->is_calibrated = false;
 }
 
+static void FocAlg_HallEncoder_ResetAngleHistory(FocAlg_HallEncoder_s* encoder) {
+    encoder->theta_e_hat = 0.f;
+    encoder->delta_cnt = 0;
+    encoder->index = 0;
+    encoder->last_theta_e = 0.f;
+    encoder->delta_sum = 0.f;
+    encoder->omega_e_hat = 0.f;
+    memset(encoder->delta_theta, 0, sizeof(encoder->delta_theta));
+}
+
+void FocAlg_HallEncoder_ResetFeedback(FocAlg_HallEncoder_s* encoder) {
+    if (encoder == NULL) return;
+
+    FocAlg_SinCosPll_s* pll = &encoder->pll;
+    FocAlg_SinCosPll_Init(pll, pll->kp, pll->ki, pll->ka, pll->ts, pll->out_max, pll->error_sum_max);
+    FocAlg_HallEncoder_ResetAngleHistory(encoder);
+}
+
 void FocAlg_HallEncoder_Init(FocAlg_HallEncoder_s* encoder,
     float kp, float ki, float ka, float ts, float out_max, float error_sum_max) {
     encoder->error_code = 0;
@@ -117,6 +135,7 @@ void FocAlg_HallEncoder_Init(FocAlg_HallEncoder_s* encoder,
     FocAlg_HallEncoder_Reset(encoder);
     memset(&encoder->flash, 0, sizeof(encoder->flash));
     FocAlg_SinCosPll_Init(&encoder->pll, kp, ki, ka, ts, out_max, error_sum_max);
+    FocAlg_HallEncoder_ResetAngleHistory(encoder);
 }
 
 void FocAlg_HallEncoder_ApplyCalibration(Foc_s *foc) {
@@ -174,6 +193,49 @@ float FocAlg_HallEncoder_DelayComp_Calc(FocAlg_HallEncoder_DelayComp_s* comp, fl
         if (theta_e < 0) theta_e += DOUBLE_PI;
 
         return theta_e;
+    }
+}
+
+void FocAlg_HallEncoder_DisconnectDaemon_Init(FocAlg_HallEncoder_DisconnectDaemon_s* daemon, uint16_t dt_us) {
+    if (daemon == NULL) return;
+
+    memset(daemon, 0, sizeof(*daemon));
+    if (dt_us == 0) return;
+
+    const uint32_t timeout_us = ENCODER_DISCONNECT_TIMEOUT_MS * 1000u;
+    daemon->timeout_cnt = (timeout_us + dt_us - 1u) / dt_us;
+}
+
+bool FocAlg_HallEncoder_DisconnectDaemon_Check(FocAlg_HallEncoder_s* encoder, uint16_t* input) {
+    if (encoder == NULL || input == NULL) return false;
+
+    FocAlg_HallEncoder_DisconnectDaemon_s* daemon = &encoder->disconnect_daemon;
+    if (daemon->timeout_cnt == 0) return false;
+
+    const uint8_t low_cnt_threshold = ENCODER_DISCONNECT_WINDOW_SIZE * ENCODER_DISCONNECT_LOW_RATIO_PERCENT / 100;
+    const uint8_t index = daemon->index;
+    daemon->index++;
+    if (daemon->index == ENCODER_DISCONNECT_WINDOW_SIZE) {
+        daemon->index = 0;
+        daemon->is_full = true;
+    }
+
+    for (uint8_t i = 0; i < 2; i++) {
+        const uint8_t is_low = input[i] < ENCODER_DISCONNECT_RAWDATA_THRESHOLD;
+        daemon->low_cnt[i] = daemon->low_cnt[i] - daemon->low_data[i][index] + is_low;
+        daemon->low_data[i][index] = is_low;
+
+        if (!daemon->is_full || daemon->low_cnt[i] <= low_cnt_threshold) {
+            daemon->disconnect_cnt[i] = 0;
+        }else if (daemon->disconnect_cnt[i] < daemon->timeout_cnt) {
+            daemon->disconnect_cnt[i]++;
+        }
+    }
+
+    if (daemon->disconnect_cnt[0] == daemon->timeout_cnt || daemon->disconnect_cnt[1] == daemon->timeout_cnt) {
+        return true;
+    }else {
+        return false;
     }
 }
 
@@ -376,6 +438,7 @@ void FocAlg_HallEncoder_Calc(FocAlg_HallEncoder_s* encoder, uint16_t *input) {
 
     FocAlg_SinCosPll_Calc(&encoder->pll, encoder->sin, encoder->cos);
 }
+
 
 // Hfi
 float FocApp_Hfi_BootChime(uint8_t *finished, float dt) {
@@ -1076,4 +1139,3 @@ float FocAlg_FirstOrderLowPassFilter_AngleCalc(FocAlg_FirstOrderLowPassFilter_s*
     filter->last_out = output;
     return output;
 }
-
