@@ -9,8 +9,13 @@
 #include "FocComm.h"
 #include "BspCan.h"
 #include "BspDwt.h"
+#include "FocAlg.h"
+#include "FocApp.h"
 
 extern BspCan_s Can1;
+extern Foc_s Foc;
+extern volatile FocApp_MotorParam_State_s motorparma_status;
+extern volatile Foc_MotorData_s shadow_motor_data;
 
 void FocComm_DecodeCmd(Foc_s* foc, uint8_t *cmd) {
     if (Can1.is_time_out) {
@@ -90,4 +95,47 @@ void FocComm_GetCanId(uint32_t *tx_id, uint32_t *rx_id) {
 int FocComm_GetCanStatus() {
     if (Can1.is_time_out) return -1;
     else return 0;
+}
+
+int FocComm_GetMotorType() {
+    return (int)Foc.motor_data.motor_type;
+}
+
+int FocComm_SetMotorType(int motor_type) {
+    if (!(motor_type == 1 || motor_type ==2)) return -1;
+
+    switch (motor_type) {
+        default: case 1:
+            shadow_motor_data.motor_type = MOTOR_M2006;
+            shadow_motor_data.rs = M2006_MOTOR_RS;
+            shadow_motor_data.ls = M2006_MOTOR_LS;
+            shadow_motor_data.pole_pairs = M2006_MOTOR_POLE_PAIRS;
+            shadow_motor_data.current_controller_cross_freq = M2006_CURRENT_CONTROLLER_CROSS_FREQ;
+            shadow_motor_data.iq_target_ramp_acc_rate = M2006_IQ_TARGET_RAMP_ACC_RATE;
+            shadow_motor_data.iq_target_ramp_dec_rate = M2006_IQ_TARGET_RAMP_DEC_RATE;
+
+            // 重新对齐，参数辨识，编码器校准
+            Foc.encoder.is_calibrated = false;
+
+            motorparma_status =  MOTOR_PARAM_UPDATED;
+
+            break;
+        case 2:
+            shadow_motor_data.motor_type = MOTOR_M3508;
+            shadow_motor_data.rs = M3508_MOTOR_RS;
+            shadow_motor_data.ls = M3508_MOTOR_LS;
+            shadow_motor_data.pole_pairs = M2006_MOTOR_POLE_PAIRS;
+            shadow_motor_data.current_controller_cross_freq = M3508_CURRENT_CONTROLLER_CROSS_FREQ;
+            shadow_motor_data.iq_target_ramp_acc_rate = M3508_IQ_TARGET_RAMP_ACC_RATE;
+            shadow_motor_data.iq_target_ramp_dec_rate = M3508_IQ_TARGET_RAMP_DEC_RATE;
+
+            // 重新对齐，参数辨识，编码器校准
+            Foc.encoder.is_calibrated = false;
+
+            motorparma_status =  MOTOR_PARAM_UPDATED;
+
+            break;
+    }
+
+    return 0;
 }

@@ -29,6 +29,14 @@
 typedef void (*StateFunc)(void);
 
 typedef enum {
+    MOTOR_PARAM_UNKNOW = 0,
+    MOTOR_PARAM_READY,
+    MOTOR_PARAM_UPDATED,
+    MOTOR_PARAM_WRITING,
+    MOTOR_PARAM_SAVED,
+} FocApp_MotorParam_State_s;
+
+typedef enum {
     APP_RUN_SELFTEST = 0,
     APP_RUN_STBY = 1,
     APP_RUN_ACTIVE = 2,

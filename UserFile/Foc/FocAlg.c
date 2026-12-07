@@ -140,6 +140,12 @@ void FocAlg_HallEncoder_Init(FocAlg_HallEncoder_s* encoder,
 
 void FocAlg_HallEncoder_ApplyCalibration(Foc_s *foc) {
     if (foc == NULL) return;
+
+    if (foc->is_new_motor) {
+        foc->is_new_motor = false;
+        return;
+    }
+
     FocAlg_HallEncoder_s* encoder = &foc->encoder;
     Foc_FlashParams_s* flash = &foc->flash_params;
 
@@ -160,14 +166,14 @@ void FocAlg_HallEncoder_ApplyCalibration(Foc_s *foc) {
 }
 
 void FocAlg_HallEncoder_DelayComp_Init(FocAlg_HallEncoder_DelayComp_s* comp,
-    bool is_comp_enable, float start_speed_rpm, float full_comp_speed_rpm, float delay_time_us) {
+    bool is_comp_enable, float start_speed_rpm, float full_comp_speed_rpm, float delay_time_us, float pole_pairs) {
     if (comp == NULL) return;
 
-    comp->start_omega_e = start_speed_rpm / 60.f * DOUBLE_PI * MOTOR_POLE_PAIRS;
-    comp->full_comp_omega_e = full_comp_speed_rpm / 60.f * DOUBLE_PI * MOTOR_POLE_PAIRS;
+    comp->start_omega_e = start_speed_rpm / 60.f * DOUBLE_PI * pole_pairs;
+    comp->full_comp_omega_e = full_comp_speed_rpm / 60.f * DOUBLE_PI * pole_pairs;
     comp->delay_time_us = delay_time_us;
 
-    const float maxspeed = MAX_MECH_RPM / 60.f * DOUBLE_PI * MOTOR_POLE_PAIRS;
+    const float maxspeed = MAX_MECH_RPM / 60.f * DOUBLE_PI * pole_pairs;
 
     if (comp->full_comp_omega_e > maxspeed)  comp->full_comp_omega_e = maxspeed;
     if (comp->start_omega_e > maxspeed)  comp->start_omega_e = maxspeed;

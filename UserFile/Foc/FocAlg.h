@@ -21,7 +21,7 @@
 #define ENCODER_BLOCK_TEST_CNT 500
 #define ENCODER_CALIB_CNT 2000
 #define FLASH_MAGIC 0x48454E43u
-#define FLASH_VERSION 2u
+#define FLASH_VERSION 3u
 
 #define ENCODER_COMP_ANGLE (0.f)
 #define ENCODER_DISCONNECT_RAWDATA_THRESHOLD 260
@@ -297,10 +297,26 @@ typedef enum {
     E_ENCODER_ERROR = 0b100000,
 }Foc_Error_e;
 
+typedef enum {
+    MOTOR_UNKNOW = 0,
+    MOTOR_M2006 = 1,
+    MOTOR_M3508 = 2,
+}Foc_MotorType_e;
+
 typedef struct {
     float current;
     int16_t rpm;
 }Foc_target_s;
+
+typedef struct {
+    Foc_MotorType_e motor_type;
+    float rs;
+    float ls;
+    float pole_pairs;
+    float current_controller_cross_freq;
+    float iq_target_ramp_acc_rate;
+    float iq_target_ramp_dec_rate;
+}Foc_MotorData_s;
 
 typedef struct {
     uint32_t magic;
@@ -309,6 +325,7 @@ typedef struct {
 
     uint32_t tx_id;
     uint32_t rx_id;
+    Foc_MotorData_s motor_data;
     FocAlg_HallEncoder_Flash_s encoder_params;
 
     uint32_t crc32;
@@ -323,9 +340,7 @@ typedef struct {
 
     uint16_t align_cnt;
 
-    float motor_rs;
-    float motor_ls;
-    float motor_polepairs;
+    Foc_MotorData_s motor_data;
     float dt;
     float theta_e;          // 电角度，rad
     float omega_e;          // 电角速度，rad/s
@@ -358,6 +373,7 @@ typedef struct {
     FocAlg_NotchFilter_s speed_notch_filter;
 
     bool is_velocity_controlled;
+    bool is_new_motor;
     uint16_t openloop_cnt;
 
     Foc_target_s cmd_target;
@@ -368,7 +384,6 @@ typedef struct {
     float openloop_target_omega_e;
     float openloop_IF_target_id;
     float openloop_IF_target_iq;
-    float current_controller_crossfreq;
     float closeloop_target_omega_e;
 }Foc_s;
 
@@ -378,7 +393,7 @@ void FocAlg_HallEncoder_Init(FocAlg_HallEncoder_s* encoder,
 void FocAlg_HallEncoder_ResetFeedback(FocAlg_HallEncoder_s* encoder);
 void FocAlg_HallEncoder_ApplyCalibration(Foc_s *foc);
 void FocAlg_HallEncoder_DelayComp_Init(FocAlg_HallEncoder_DelayComp_s* comp,
-    bool is_comp_enable, float start_speed_rpm, float full_comp_speed_rpm, float delay_time_us);
+    bool is_comp_enable, float start_speed_rpm, float full_comp_speed_rpm, float delay_time_us, float pole_pairs);
 float FocAlg_HallEncoder_DelayComp_Calc(FocAlg_HallEncoder_DelayComp_s* comp, float theta_e, float omega_e);
 void FocAlg_HallEncoder_DisconnectDaemon_Init(FocAlg_HallEncoder_DisconnectDaemon_s* daemon, uint16_t dt_us);
 bool FocAlg_HallEncoder_DisconnectDaemon_Check(FocAlg_HallEncoder_s* encoder, uint16_t* input);

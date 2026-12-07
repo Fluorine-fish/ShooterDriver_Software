@@ -29,7 +29,9 @@ float debug_target_id = 0.0f;
 float debug_target_iq = 0.4f;
 float debug_current_controller_crossfreq = 900.f;
 float debug_closeloop_target_rpm = 1000.f;
-;
+
+volatile FocApp_MotorParam_State_s motorparma_status = MOTOR_PARAM_UNKNOW;
+volatile Foc_MotorData_s shadow_motor_data = {.motor_type = MOTOR_UNKNOW};
 static volatile BspFlash_WriteStatue_e flash_write_state = BSP_FLASH_IDLE;
 
 void FocApp_BspInit(void) {
@@ -44,7 +46,6 @@ void FocApp_BspInit(void) {
 
     BspDwt_Init();
     BspAdc_Init();
-    BspTimer_Init();
 
     // 使用Flash存储的id数据
     if (Foc.flash_params.crc32 == FocAlg_Crc32_Calc(&Foc.flash_params, sizeof(Foc_FlashParams_s) - sizeof(uint32_t))
@@ -53,6 +54,8 @@ void FocApp_BspInit(void) {
     }else{
         BspCan_Init(&Can1, &hcan1, 0x201, 0x200, CAN_TIMEOUT_MS);
     }
+
+    BspTimer_Init();
 }
 
 void FocApp_Poll(void) {
@@ -62,7 +65,10 @@ void FocApp_Poll(void) {
     BspFlashResult_e flash_write_result = BspFlash_WriteRecord(BSP_FLASH_KEY_MOTOR_PARAMS,
         &Foc.flash_params, sizeof(Foc_FlashParams_s));
 
-    if (flash_write_result == BSP_FLASH_OK) flash_write_state = BSP_FLASH_DONE;
+    if (flash_write_result == BSP_FLASH_OK) {
+        flash_write_state = BSP_FLASH_DONE;
+        if (motorparma_status == MOTOR_PARAM_WRITING) motorparma_status = MOTOR_PARAM_SAVED;
+    }
     __DMB();
 }
 
@@ -78,6 +84,16 @@ static void FocApp_FlashPrepareWrite(void) {
     params->size = sizeof(*params);
     params->tx_id = Can1.tx_id;
     params->rx_id = Can1.rx_id;
+
+    params->motor_data.motor_type = shadow_motor_data.motor_type;
+    params->motor_data.pole_pairs = shadow_motor_data.pole_pairs;
+    params->motor_data.rs = shadow_motor_data.rs;
+    params->motor_data.ls = shadow_motor_data.ls;
+    params->motor_data.pole_pairs = shadow_motor_data.pole_pairs;
+    params->motor_data.current_controller_cross_freq = shadow_motor_data.current_controller_cross_freq;
+    params->motor_data.iq_target_ramp_acc_rate = shadow_motor_data.iq_target_ramp_acc_rate;
+    params->motor_data.iq_target_ramp_dec_rate = shadow_motor_data.iq_target_ramp_dec_rate;
+
     params->encoder_params = Foc.encoder.flash;
     params->crc32 = FocAlg_Crc32_Calc(
         params, offsetof(Foc_FlashParams_s, crc32));
@@ -120,7 +136,7 @@ static void FocApp_EncoderUpdate() {
     FocAlg_HallEncoder_Calc(&Foc.encoder, Adc.raw_data.encoder_raw);
     // 当前编码器标定和PLL使用电角度，PLL输出实际为电角速度
     Foc.fdb_omega_e = Foc.encoder.pll.omega_e_hat;
-    Foc.fdb_omega_m = Foc.fdb_omega_e / MOTOR_POLE_PAIRS;
+    Foc.fdb_omega_m = Foc.fdb_omega_e / Foc.motor_data.pole_pairs;
     Foc.fdb_rpm = Foc.fdb_omega_m / DOUBLE_PI * 60.f;
     Foc.fdb_erpm = Foc.fdb_omega_e / DOUBLE_PI * 60.f;
     float fdb_theta_e = Foc.encoder.pll.theta_e_hat;
@@ -130,7 +146,7 @@ static void FocApp_EncoderUpdate() {
     }
     debug_uncomp_theta_e =  Foc.fdb_omega_e;
     Foc.fdb_theta_e = FocAlg_HallEncoder_DelayComp_Calc(&Foc.encoder.delay_comp, Foc.encoder.theta_e_hat, Foc.fdb_omega_e);
-    Foc.fdb_theta_m += Foc.encoder.pll.theta_e_delta / MOTOR_POLE_PAIRS;
+    Foc.fdb_theta_m += Foc.encoder.pll.theta_e_delta / Foc.motor_data.pole_pairs;
     if (Foc.fdb_theta_m >= DOUBLE_PI) Foc.fdb_theta_m -= DOUBLE_PI;
     else if (Foc.fdb_theta_m < 0) Foc.fdb_theta_m += DOUBLE_PI;
 }
@@ -150,7 +166,6 @@ static void FocApp_Update() {
     Foc.openloop_VF_target_voltage = debug_target_voltage;
     Foc.openloop_IF_target_id = debug_target_id;
     Foc.openloop_IF_target_iq = debug_target_iq;
-    Foc.current_controller_crossfreq = CURRENT_CONTROLLER_CROSS_FREQ;
 }
 
 static void FocApp_UpdateDqFeedback(void) {
@@ -193,8 +208,8 @@ void FocApp_Spwm_VFOpenLoop(void) {
 }
 
 static void FocApp_ControllerParamsUpdate(Foc_s *foc) {
-    float kp = foc->current_controller_crossfreq * DOUBLE_PI * foc->motor_ls;
-    float ki = foc->current_controller_crossfreq * DOUBLE_PI * foc->motor_rs;
+    float kp = foc->motor_data.current_controller_cross_freq * DOUBLE_PI * foc->motor_data.ls;
+    float ki = foc->motor_data.current_controller_cross_freq * DOUBLE_PI * foc->motor_data.rs;
     if (foc->vbus <= 0.f || kp <= 0.f || ki <= 0.f) return;
 
     foc->id_controller.kp = kp;
@@ -223,14 +238,19 @@ void FocApp_IfOpenLoop(void) {
 
     voltage_dq[0] = FocAlg_BackCalcPIController_Calc(&Foc.id_controller, i_dq[0], Foc.fdb_i_dq[0]);
     voltage_dq[1] = FocAlg_BackCalcPIController_Calc(&Foc.iq_controller, i_dq[1], Foc.fdb_i_dq[1]);
-    FocAlg_DqCurrentCrossCouplingFeedforward(Foc.omega_e, Foc.motor_ls, Foc.motor_ls,
-        Foc.fdb_i_dq, voltage_dq);
+    FocAlg_DqCurrentCrossCouplingFeedforward(Foc.omega_e, Foc.motor_data.ls,
+        Foc.motor_data.ls, Foc.fdb_i_dq, voltage_dq);
     FocAlg_DqVoltageVectorClamp(&Foc, voltage_dq);
     FocAlg_InvParkTrans(Foc.theta_e, voltage_dq, voltage_alphabeta);
 
     FocAlg_ZeroInjectSvpwm(&Foc, voltage_alphabeta);
 
     BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
+}
+
+static void FocApp_DisableState() {
+    FocApp_UpdateDqFeedback();
+    FocApp_DisableOutput();
 }
 
 static void FocApp_ZeroTorque() {
@@ -248,7 +268,7 @@ static void FocApp_ZeroTorque() {
     voltage_dq[0] = FocAlg_BackCalcPIController_Calc(&Foc.id_controller, Foc.target_i_dq[0], Foc.fdb_i_dq[0]);
     voltage_dq[1] = FocAlg_BackCalcPIController_Calc(&Foc.iq_controller, Foc.target_i_dq[1], Foc.fdb_i_dq[1]);
 #endif
-    FocAlg_DqCurrentCrossCouplingFeedforward(Foc.fdb_omega_e, Foc.motor_ls, Foc.motor_ls,
+    FocAlg_DqCurrentCrossCouplingFeedforward(Foc.fdb_omega_e, Foc.motor_data.rs, Foc.motor_data.ls,
         Foc.fdb_i_dq, voltage_dq);
 
     FocAlg_DqVoltageVectorClamp(&Foc, voltage_dq);
@@ -274,8 +294,8 @@ static void FocApp_TorqueControl(float iq) {
     voltage_dq[0] = FocAlg_BackCalcPIController_Calc(&Foc.id_controller, Foc.target_i_dq[0], Foc.fdb_i_dq[0]);
     voltage_dq[1] = FocAlg_BackCalcPIController_Calc(&Foc.iq_controller, Foc.target_i_dq[1], Foc.fdb_i_dq[1]);
 #endif
-    FocAlg_DqCurrentCrossCouplingFeedforward(Foc.fdb_omega_e, Foc.motor_ls, Foc.motor_ls,
-        Foc.fdb_i_dq, voltage_dq);
+    FocAlg_DqCurrentCrossCouplingFeedforward(Foc.fdb_omega_e, Foc.motor_data.ls,
+        Foc.motor_data.ls, Foc.fdb_i_dq, voltage_dq);
 
     FocAlg_DqVoltageVectorClamp(&Foc, voltage_dq);
     FocAlg_InvParkTrans(Foc.fdb_theta_e, voltage_dq, voltage_alphabeta);
@@ -539,6 +559,11 @@ static void FocApp_UpdateErrorCode(void) {
 }
 
 void State_Reset(void) {
+    if (foc_state.state != APP_STATE_RESET) {
+        BspTimer_DisablePWM();
+        FocApp_DisableOutput();
+        Foc.align_cnt = 0;
+    }
     foc_state.state = APP_STATE_RESET;
 
     BspAdc_UpdateData(Foc.duty);
@@ -547,7 +572,61 @@ void State_Reset(void) {
     FocBsp_GreenLedON();
     FocBsp_BlueLedON();
 
-    foc_state.event = APP_EVENT_RESET_DONE;
+    uint32_t length;
+    BspFlashResult_e result;
+
+    Foc.is_new_motor = false;
+
+    switch (motorparma_status) {
+        case MOTOR_PARAM_UNKNOW:
+            // 使用Flash存储的motor数据
+            if (Foc.flash_params.crc32 == FocAlg_Crc32_Calc(&Foc.flash_params, sizeof(Foc_FlashParams_s) - sizeof(uint32_t))
+                && Foc.flash_params.magic == FLASH_MAGIC && Foc.flash_params.version == FLASH_VERSION) {
+                Foc_MotorData_s* data = &Foc.flash_params.motor_data;
+
+                Foc.motor_data = *data;
+                shadow_motor_data = *data;
+
+                motorparma_status = MOTOR_PARAM_READY;
+            }
+            break;
+
+        case MOTOR_PARAM_UPDATED:
+            FocApp_FlashPrepareWrite();
+
+            motorparma_status = MOTOR_PARAM_WRITING;
+            break;
+
+        case MOTOR_PARAM_SAVED:
+            result = BspFlash_ReadRecord(BSP_FLASH_KEY_MOTOR_PARAMS,
+                &Foc.flash_params, sizeof(Foc_FlashParams_s), &length);
+
+            if (result != BSP_FLASH_OK || length != sizeof(Foc_FlashParams_s)) {
+                // 从Flash读取校准信息
+                memset(&Foc.flash_params, 0, sizeof(Foc_FlashParams_s));
+            }
+
+            if (Foc.flash_params.crc32 == FocAlg_Crc32_Calc(&Foc.flash_params, sizeof(Foc_FlashParams_s) - sizeof(uint32_t))
+                && Foc.flash_params.magic == FLASH_MAGIC && Foc.flash_params.version == FLASH_VERSION) {
+                Foc_MotorData_s* data = &Foc.flash_params.motor_data;
+
+                Foc.motor_data = *data;
+                shadow_motor_data = *data;
+
+                Foc.is_new_motor = true;
+                motorparma_status = MOTOR_PARAM_READY;
+            }
+            break;
+
+        case MOTOR_PARAM_READY: case MOTOR_PARAM_WRITING:
+            break;
+    }
+
+    if (motorparma_status == MOTOR_PARAM_READY) {
+        foc_state.event = APP_EVENT_RESET_DONE;
+    }else {
+        foc_state.event = APP_EVENT_RESET;
+    }
 }
 
 void State_Init(void) {
@@ -580,54 +659,54 @@ void State_Init(void) {
     foc_boot_finished = 0;
     Foc.is_velocity_controlled = false;
     Foc.openloop_cnt = 0;
-    Foc.motor_rs = MOTOR_RS;
-    Foc.motor_ls = MOTOR_LS;
-    Foc.motor_polepairs = MOTOR_POLE_PAIRS;
     Foc.dt = MOTOR_DT;
+
+    Foc_MotorData_s* motor_data = &Foc.motor_data;
 
     FocAlg_HallEncoder_Init(&Foc.encoder,
         2 * PLL_ZETA * PLL_FREQ * DOUBLE_PI,
         PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI,
         (1 / (2 * PLL_ZETA * PLL_FREQ * DOUBLE_PI)),
         MOTOR_DT,
-        MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS,
-        ((MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS) / (PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI)));
+        MAX_MECH_RPM / 60 * DOUBLE_PI * motor_data->pole_pairs,
+        ((MAX_MECH_RPM / 60 * DOUBLE_PI * motor_data->pole_pairs) / (PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI)));
     FocAlg_HallEncoder_DelayComp_Init(&Foc.encoder.delay_comp,
-        true, SPEED_COMP_START_SPEED_RPM, SPEED_COMP_FULL_SPEED_RPM, SPEED_COMP_DELAY_US);
+        true, SPEED_COMP_START_SPEED_RPM, SPEED_COMP_FULL_SPEED_RPM,
+        SPEED_COMP_DELAY_US, motor_data->pole_pairs);
     FocAlg_HallEncoder_DisconnectDaemon_Init(&Foc.encoder.disconnect_daemon, 50);
 #ifndef ENCODER_NEED_CALIB
     FocAlg_HallEncoder_ApplyCalibration(&Foc);
 #endif
 
     FocAlg_BackCalcPIController_Init(&Foc.id_controller,
-        Foc.current_controller_crossfreq * DOUBLE_PI * Foc.motor_ls,
-        Foc.current_controller_crossfreq * DOUBLE_PI * Foc.motor_rs,
-        (1 / (Foc.current_controller_crossfreq * DOUBLE_PI * Foc.motor_ls)),
+        motor_data->current_controller_cross_freq * DOUBLE_PI * motor_data->ls,
+        motor_data->current_controller_cross_freq * DOUBLE_PI * motor_data->rs,
+        (1 / (motor_data->current_controller_cross_freq * DOUBLE_PI * motor_data->rs)),
         Foc.dt, Foc.vbus * INV_SQRT3 * 0.9f,
-        Foc.vbus * INV_SQRT3 * 0.9f / (Foc.current_controller_crossfreq * DOUBLE_PI * Foc.motor_rs));
+        Foc.vbus * INV_SQRT3 * 0.9f / (motor_data->current_controller_cross_freq * DOUBLE_PI * motor_data->rs));
     FocAlg_BackCalcPIController_Init(&Foc.iq_controller,
-        Foc.current_controller_crossfreq * DOUBLE_PI * Foc.motor_ls,
-        Foc.current_controller_crossfreq * DOUBLE_PI * Foc.motor_rs,
-        (1 / (Foc.current_controller_crossfreq * DOUBLE_PI * Foc.motor_ls)),
+        motor_data->current_controller_cross_freq * DOUBLE_PI * motor_data->ls,
+        motor_data->current_controller_cross_freq * DOUBLE_PI * motor_data->rs,
+        (1 / (motor_data->current_controller_cross_freq * DOUBLE_PI * motor_data->ls)),
         Foc.dt, Foc.vbus * INV_SQRT3 * 0.9f,
-    Foc.vbus * INV_SQRT3 * 0.9f / (Foc.current_controller_crossfreq * DOUBLE_PI * Foc.motor_rs));
+    Foc.vbus * INV_SQRT3 * 0.9f / (motor_data->current_controller_cross_freq * DOUBLE_PI * motor_data->rs));
     FocAlg_BackCalcPIController_Init(&Foc.velocity_controller,
         0.005f, 0.02f, 1.0f / 0.05f, SPEED_LOOP_DT, 10.0f, 10.0f / 0.05f);
-        FocAlg_TargetRamper_Init(&Foc.velocity_target_ramper, MAX_MECH_ACC_RPM_PER_S / 60.f * DOUBLE_PI * Foc.motor_polepairs,
-    MAX_MECH_ACC_RPM_PER_S / 60.f * DOUBLE_PI * Foc.motor_polepairs,
+        FocAlg_TargetRamper_Init(&Foc.velocity_target_ramper, MAX_MECH_ACC_RPM_PER_S / 60.f * DOUBLE_PI * motor_data->pole_pairs,
+    MAX_MECH_ACC_RPM_PER_S / 60.f * DOUBLE_PI * motor_data->pole_pairs,
         SPEED_LOOP_DT, 0.f);
 
-    FocAlg_PllEEMF_Init(&Foc.pll_eemf_observer, Foc.motor_rs, Foc.motor_ls, Foc.dt,
+    FocAlg_PllEEMF_Init(&Foc.pll_eemf_observer, motor_data->rs, motor_data->ls, Foc.dt,
         2 * PLL_ZETA * PLL_FREQ * DOUBLE_PI, PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI,
-        (1 / (2 * PLL_ZETA * PLL_FREQ * DOUBLE_PI)), MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS,
-        ((MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS) / (PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI)), // Imax保证稳态纯I输出也有OutMax的输出
+        (1 / (2 * PLL_ZETA * PLL_FREQ * DOUBLE_PI)), MAX_MECH_RPM / 60 * DOUBLE_PI * motor_data->pole_pairs,
+        ((MAX_MECH_RPM / 60 * DOUBLE_PI * motor_data->pole_pairs) / (PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI)), // Imax保证稳态纯I输出也有OutMax的输出
         (1 - expf(-DOUBLE_PI * PLL_OMEGA_FILET_FREQ * MOTOR_DT)));
-    FocAlg_SmoEEMF_Init(&Foc.smo_eemf_observer, Foc.motor_rs, Foc.motor_ls, Foc.dt,
+    FocAlg_SmoEEMF_Init(&Foc.smo_eemf_observer, motor_data->rs, motor_data->ls, Foc.dt,
         8.6f, 4.f);
-    FocAlg_PllSmoEEMF_Init(&Foc.pll_smo_eemf_observer, Foc.motor_rs, Foc.motor_ls, Foc.dt, 8.6f, 4.f,
+    FocAlg_PllSmoEEMF_Init(&Foc.pll_smo_eemf_observer, motor_data->rs, motor_data->ls, Foc.dt, 8.6f, 4.f,
         2 * PLL_ZETA * PLL_FREQ * DOUBLE_PI, PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI,
-        (1 / (2 * PLL_ZETA * PLL_FREQ * DOUBLE_PI)), MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS,
-        ((MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS) / (PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI))); // Imax保证稳态纯I输出也有OutMax的输出)
+        (1 / (2 * PLL_ZETA * PLL_FREQ * DOUBLE_PI)), MAX_MECH_RPM / 60 * DOUBLE_PI * motor_data->pole_pairs,
+        ((MAX_MECH_RPM / 60 * DOUBLE_PI * motor_data->pole_pairs) / (PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI))); // Imax保证稳态纯I输出也有OutMax的输出)
 
     FocAlg_FirstOrderLowPassFilter_Init(&Foc.speed_lowpass_filter,
         SPEED_FILTER_CUTOFF_FREQ, SPEED_LOOP_DT);
@@ -635,7 +714,8 @@ void State_Init(void) {
         SPEED_FILTER_FDB_CUTOFF_FREQ, SPEED_LOOP_DT);
     FocAlg_NotchFilter_Init(&Foc.speed_notch_filter, 100, 10, SPEED_LOOP_FREQ);
 
-    FocAlg_TargetRamper_Init(&Foc.iq_ramper, IQ_TARGET_RAMP_ACC_RATE, IQ_TARGET_RAMP_DEC_RATE, MOTOR_DT, 0);
+    FocAlg_TargetRamper_Init(&Foc.iq_ramper, motor_data->iq_target_ramp_acc_rate,
+        motor_data->iq_target_ramp_dec_rate, MOTOR_DT, 0);
 
     foc_state.event = APP_EVENT_INIT_DONE;
 }
@@ -649,12 +729,16 @@ void State_Ready(void) {
     FocBsp_BlueLedON();
     FocBsp_GreenLedOFF();
 
-    BspTimer_EnablePWM();
+    if (motorparma_status == MOTOR_PARAM_UPDATED) {
+        foc_state.event = APP_EVENT_RESET;
+        return;
+    }
 
     FocApp_UpdateErrorCode();
     if (Foc.encoder.error_code & ENCODER_DISCONNECT_ERROR) {
         foc_state.event = APP_EVENT_FAULT;
     }else if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) == 0) {
+        BspTimer_EnablePWM();
         foc_state.event = APP_EVENT_APP_ON;
     }else {
         foc_state.event = APP_EVENT_APP_OFF;
@@ -669,6 +753,11 @@ void State_Calib(void) {
 
     FocBsp_BlueLedON();
     FocBsp_GreenLedOFF();
+
+    if (motorparma_status == MOTOR_PARAM_UPDATED) {
+        foc_state.event = APP_EVENT_RESET;
+        return;
+    }
 
     FocApp_UpdateErrorCode();
     if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) != 0 ||
@@ -712,6 +801,11 @@ void State_Align(void) {
     FocBsp_BlueLedON();
     FocBsp_GreenLedOFF();
 
+    if (motorparma_status == MOTOR_PARAM_UPDATED) {
+        foc_state.event = APP_EVENT_RESET;
+        return;
+    }
+
     FocApp_UpdateErrorCode();
     if ((Foc.error_code & (E_OVER_VOLTAGE | E_UNDER_VOLTAGE | E_OVER_TEMPERATURE)) != 0 ||
         (Foc.encoder.error_code & ENCODER_DISCONNECT_ERROR) != 0) {
@@ -740,6 +834,11 @@ void State_Run(void) {
 
     BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
+
+    if (motorparma_status == MOTOR_PARAM_UPDATED) {
+        foc_state.event = APP_EVENT_RESET;
+        return;
+    }
 
     // 写入完成前留在 FLASH，避免故障鸣叫重新打开 PWM。
     if (flash_write_state != BSP_FLASH_WRITING) {
@@ -859,7 +958,7 @@ static StateFunc const stateFuncTable[APP_EVENT_COUNT][APP_STATE_COUNT] = {
     /* Current State:          RESET        INIT         READY        CALIB        ALIGN        RUN          FAULT */
     /* APP_EVENT_FAULT       */ {State_Fault, State_Fault, State_Fault, State_Fault, State_Fault, State_Fault, State_Fault},
     /* APP_EVENT_FAULT_CLEAR */ {State_Fault, State_Fault, State_Fault, State_Fault, State_Fault, State_Fault, State_Init},
-    /* APP_EVENT_RESET       */ {State_Reset, State_Reset, State_Reset, State_Fault, State_Fault, State_Fault, State_Fault},
+    /* APP_EVENT_RESET       */ {State_Reset, State_Reset, State_Reset, State_Reset, State_Reset, State_Reset, State_Fault},
     /* APP_EVENT_RESET_DONE  */ {State_Init,  State_Fault, State_Fault, State_Fault, State_Fault, State_Fault, State_Fault},
     /* APP_EVENT_INIT        */ {State_Fault, State_Init,  State_Fault, State_Fault, State_Fault, State_Fault, State_Fault},
     /* APP_EVENT_INIT_DONE   */ {State_Fault, State_Ready, State_Fault, State_Fault, State_Fault, State_Fault, State_Fault},

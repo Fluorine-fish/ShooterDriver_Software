@@ -29,5 +29,7 @@ void FocComm_Transmit(const Foc_s* foc, float feedback_rpm, bool report_speed);
 void FocComm_SetCanId(int id);
 void FocComm_GetCanId(uint32_t *tx_id, uint32_t *rx_id);
 int FocComm_GetCanStatus();
+int FocComm_GetMotorType();
+int FocComm_SetMotorType(int motor_type);
 
 #endif //VESC_F4_FOCCOMM_H

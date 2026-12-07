@@ -15,6 +15,13 @@ void BspTimer_Init(void) {
 }
 
 void BspTimer_EnablePWM(void) {
+    const uint32_t pwm_channels = TIM_CCER_CC1E | TIM_CCER_CC1NE | TIM_CCER_CC2E |
+                                  TIM_CCER_CC2NE | TIM_CCER_CC3E | TIM_CCER_CC3NE;
+    if ((TIM1->CCER & pwm_channels) == pwm_channels) {
+        BspTimer_RecoverPWM();
+        return;
+    }
+
     HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
     HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_1);
     HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);

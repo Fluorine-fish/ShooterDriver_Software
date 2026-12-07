@@ -76,6 +76,43 @@ static int ShellSystem_ParamsSave(int argc, char *argv[]) {
     return 0;
 }
 
+/** @brief 获取电调当前配置的电机类型 */
+static int ShellSystem_GetMotorType(int argc, char *argv[]) {
+    (void)argv;
+    if (argc != 1) {
+        ShellReply_Line("ERR usage: config_get_can_status");
+        return -1;
+    }
+
+    int type = FocComm_GetMotorType();
+
+    if (type == 1) ShellReply_Line("Motor Type: M2006");
+    else if (type == 2) ShellReply_Line("Motor Type: M3508");
+    else ShellReply_Line("ERR usage: Unknown Motor Type!");
+
+    return 0;
+}
+
+static int ShellConfig_SetMotorType(char type) {
+    if (type < 1 || type > 2) {
+        ShellReply_Line("ERR usage: Unknown Motor Type!");
+        return -1;
+    }
+
+    int status = FocComm_SetMotorType(type);
+
+    char msg[32];
+    if (status != 0)  return -1;
+
+    if (type == 1) {
+        ShellReply_Line("Set Motor Type: M2006!");
+    }else if (type == 2) {
+        ShellReply_Line("Set Motor Type: M3508!");
+    }
+
+    return 0;
+}
+
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) |
                  SHELL_CMD_TYPE(SHELL_TYPE_CMD_FUNC) |
                  SHELL_CMD_DISABLE_RETURN,
@@ -95,3 +132,13 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) |
                  SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
                  SHELL_CMD_DISABLE_RETURN,
                  config_save_params, ShellSystem_ParamsSave, save params);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) |
+                 SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
+                 SHELL_CMD_DISABLE_RETURN,
+                 config_get_motortype, ShellSystem_GetMotorType, get motor type);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) |
+                 SHELL_CMD_TYPE(SHELL_TYPE_CMD_FUNC) |
+                 SHELL_CMD_DISABLE_RETURN,
+                 config_set_motortype, ShellConfig_SetMotorType, set motor type);
