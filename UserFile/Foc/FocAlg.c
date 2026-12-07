@@ -1139,3 +1139,85 @@ float FocAlg_FirstOrderLowPassFilter_AngleCalc(FocAlg_FirstOrderLowPassFilter_s*
     filter->last_out = output;
     return output;
 }
+
+void FocAlg_NotchFilter_Init(FocAlg_NotchFilter_s* filter, float cut_off_freq_hz, float B_hz, float fs_hz) {
+    if (filter == NULL) return;
+    filter->f0_hz = cut_off_freq_hz;
+    filter->fs_hz = fs_hz;
+    filter->B_hz = B_hz;
+
+    if (2 * filter->f0_hz > filter->fs_hz) {
+        filter->is_params_error = true;
+        return;
+    };
+
+    filter->beta = tanf(PI * filter->B_hz / filter->fs_hz);
+    filter->g = 1 / (1 + filter->beta);
+    filter->theta_0 = DOUBLE_PI * filter->f0_hz / filter->fs_hz;
+    const float cos_theta_0 = cosf(filter->theta_0);
+
+    filter->b0 = filter->g;
+    filter->b1 =  - 2 * filter->g * cos_theta_0;
+    filter->b2 = filter->g;
+    filter->a1 = -2 * filter->g * cos_theta_0;
+    filter->a2 = (1 - filter->beta) / (1 + filter->beta);
+
+    memset(filter->last_input, 0, sizeof(filter->last_input));
+    memset(filter->last_output, 0, sizeof(filter->last_output));
+    filter->input = 0;
+    filter->output = 0;
+
+    filter->is_init = false;
+    filter->is_params_error = false;
+}
+
+float FocAlg_NotchFilter_Calc(FocAlg_NotchFilter_s* filter, float input) {
+    if (filter == NULL || filter->is_params_error) return input;
+
+    filter->input = input;
+
+    if (!filter->is_init) {
+        /* 用首个样本填满两拍历史，避免启动时的零状态瞬态。 */
+        filter->last_output[0] = input;
+        filter->last_output[1] = input;
+        filter->last_input[0] = input;
+        filter->last_input[1] = input;
+        filter->output = input;
+        filter->is_init = true;
+        return input;
+    }
+
+    filter->output = filter->b0 * input
+        + filter->b1 * filter->last_input[0]
+        + filter->b2 * filter->last_input[1]
+        - filter->a1 * filter->last_output[0]
+        - filter->a2 * filter->last_output[1];
+
+    filter->last_output[1] = filter->last_output[0];
+    filter->last_output[0] = filter->output;
+    filter->last_input[1] = filter->last_input[0];
+    filter->last_input[0] = filter->input;
+
+    return filter->output;
+}
+
+float FocAlg_NotchFilter_UpdateFreqCalc(FocAlg_NotchFilter_s* filter, float input, float cut_off_freq_hz) {
+    if (filter == NULL || filter->is_params_error) return input;
+
+    // 参数有变则Update
+    if (cut_off_freq_hz != filter->f0_hz && 2 * cut_off_freq_hz < filter->fs_hz) {
+        filter->f0_hz = cut_off_freq_hz;
+
+        // beta和g无需迭代，只有theta0和中心频点相关
+        filter->theta_0 = DOUBLE_PI * filter->f0_hz / filter->fs_hz;
+        const float cos_theta_0 = cosf(filter->theta_0);
+
+        filter->b0 = filter->g;
+        filter->b1 =  - 2 * filter->g * cos_theta_0;
+        filter->b2 = filter->g;
+        filter->a1 = -2 * filter->g * cos_theta_0;
+        filter->a2 = (1 - filter->beta) / (1 + filter->beta);
+    }
+
+    return FocAlg_NotchFilter_Calc(filter, input);
+}

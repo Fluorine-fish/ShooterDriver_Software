@@ -325,20 +325,48 @@ static void FocApp_ClearController() {
     FocAlg_TargetRamper_Clear(&Foc.velocity_target_ramper);
 }
 
+static volatile float fdb_smooth_rpm = 0.f;
+
+static void FocApp_UpdateSpeed(void) {
+    const float raw_rpm = Foc.fdb_rpm;
+    const float smooth_rpm = FocAlg_FirstOrderLowPassFilter_Calc(&Foc.speed_lowpass_filter, raw_rpm);
+    const float speed_rpm = fabsf(smooth_rpm);
+    const float blend_start_rpm = 2000.f;
+    const float blend_full_rpm = 4000.f;
+    const float filtered_weight = FocMath_Clamp(
+        (speed_rpm - blend_start_rpm) / (blend_full_rpm - blend_start_rpm), 0.f, 1.f);
+
+    if (filtered_weight > 0.f && Foc.encoder.error_code == 0U) {
+        const float f0_hz = speed_rpm / 60.f;
+        const float notch_rpm = FocAlg_NotchFilter_UpdateFreqCalc(&Foc.speed_notch_filter, raw_rpm, f0_hz);
+        const float filtered_rpm = FocAlg_FirstOrderLowPassFilter_Calc(&Foc.speed_filter, notch_rpm);
+        fdb_smooth_rpm = (1.f - filtered_weight) * raw_rpm + filtered_weight * filtered_rpm;
+    } else {
+        // 重新投入时用当前转速填充滤波历史。
+        Foc.speed_notch_filter.is_init = false;
+        Foc.speed_filter.is_init = false;
+        fdb_smooth_rpm = raw_rpm;
+    }
+}
+
 void FocApp_UpdateLowFreqData(void) {
     BspAdc_UpdateMosTemp();
     // 初始化/故障恢复期间也累计通信超时，避免恢复后执行已经过期的命令。
     BspCan_Daemon_Update(&Can1);
 
-    if (foc_boot_finished) {
+    const bool report_speed = foc_boot_finished != 0;
+    if (report_speed) {
         FocBsp_BlueLedOFF();
         FocBsp_GreenLedBlink(Can1.tx_id & 0xFF, 0.001f);
 
+        FocApp_UpdateSpeed();
         FocComm_DecodeCmd(&Foc, Can1.rx_buf);
+    } else {
+        fdb_smooth_rpm = 0.f;
     }
 
     // 启动完成前持续上报零转速，避免主控保留上一帧转速。
-    FocComm_Transmit(&Foc, foc_boot_finished != 0);
+    FocComm_Transmit(&Foc, fdb_smooth_rpm, report_speed);
 
     /* TIM2 中断：Shell 有界、非阻塞轮询，启动校准期间也可查询。 */
     ShellPort_Poll();
@@ -601,8 +629,11 @@ void State_Init(void) {
         (1 / (2 * PLL_ZETA * PLL_FREQ * DOUBLE_PI)), MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS,
         ((MAX_MECH_RPM / 60 * DOUBLE_PI * MOTOR_POLE_PAIRS) / (PLL_FREQ * PLL_FREQ * DOUBLE_PI * DOUBLE_PI))); // Imax保证稳态纯I输出也有OutMax的输出)
 
-    FocAlg_FirstOrderLowPassFilter_Init(&Foc.speed_filter,
+    FocAlg_FirstOrderLowPassFilter_Init(&Foc.speed_lowpass_filter,
         SPEED_FILTER_CUTOFF_FREQ, SPEED_LOOP_DT);
+    FocAlg_FirstOrderLowPassFilter_Init(&Foc.speed_filter,
+        SPEED_FILTER_FDB_CUTOFF_FREQ, SPEED_LOOP_DT);
+    FocAlg_NotchFilter_Init(&Foc.speed_notch_filter, 100, 10, SPEED_LOOP_FREQ);
 
     FocAlg_TargetRamper_Init(&Foc.iq_ramper, IQ_TARGET_RAMP_ACC_RATE, IQ_TARGET_RAMP_DEC_RATE, MOTOR_DT, 0);
 

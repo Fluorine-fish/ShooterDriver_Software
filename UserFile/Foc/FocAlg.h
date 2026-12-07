@@ -161,6 +161,28 @@ typedef struct {
 }FocAlg_FirstOrderLowPassFilter_s;
 
 typedef struct {
+    float f0_hz;
+    float fs_hz;
+    float B_hz;
+    float beta;
+    float g;
+    float theta_0;
+
+    float b0;
+    float b1;
+    float b2;
+    float a1;
+    float a2;
+    float last_input[2];
+    float last_output[2];
+    float input;
+    float output;
+
+    bool is_params_error;
+    bool is_init;
+}FocAlg_NotchFilter_s;
+
+typedef struct {
     float acc_slope;
     float dec_slope;
     float dt;
@@ -331,7 +353,9 @@ typedef struct {
     FocAlg_PllEEMF_s pll_eemf_observer;
     FocAlg_SmoEEMF_s smo_eemf_observer;
     FocAlg_PllSmoEEMF_s pll_smo_eemf_observer;
+    FocAlg_FirstOrderLowPassFilter_s speed_lowpass_filter;
     FocAlg_FirstOrderLowPassFilter_s speed_filter;
+    FocAlg_NotchFilter_s speed_notch_filter;
 
     bool is_velocity_controlled;
     uint16_t openloop_cnt;
@@ -422,5 +446,8 @@ float FocAlg_MovingAverageFilter_Calc(FocAlg_MovingAverageFilter_s* filter, floa
 void FocAlg_FirstOrderLowPassFilter_Init(FocAlg_FirstOrderLowPassFilter_s* filter, float cut_off_freq, float ts);
 float FocAlg_FirstOrderLowPassFilter_Calc(FocAlg_FirstOrderLowPassFilter_s* filter, float input);
 float FocAlg_FirstOrderLowPassFilter_AngleCalc(FocAlg_FirstOrderLowPassFilter_s* filter, float input);
+void FocAlg_NotchFilter_Init(FocAlg_NotchFilter_s* filter, float cut_off_freq_hz, float B_hz, float fs_hz);
+float FocAlg_NotchFilter_Calc(FocAlg_NotchFilter_s* filter, float input);
+float FocAlg_NotchFilter_UpdateFreqCalc(FocAlg_NotchFilter_s* filter, float input, float cut_off_freq_hz);
 
 #endif //VESC_F4_FOCALG_H

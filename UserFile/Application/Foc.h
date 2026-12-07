@@ -10,7 +10,7 @@
 #ifndef VESC_F4_FOC_H
 #define VESC_F4_FOC_H
 
-// #define ENCODER_NEED_CALIB
+#define ENCODER_NEED_CALIB
 
 #define AUTO_KIRCHHOFF
 
@@ -22,8 +22,8 @@
 
 #define CAN_TIMEOUT_MS 500
 
-// #define M2006
-#define M3508
+#define M2006
+// #define M3508
 
 #ifdef M2006
 #define MOTOR_RS 0.2305f
