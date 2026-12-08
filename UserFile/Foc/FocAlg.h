@@ -21,7 +21,7 @@
 #define ENCODER_BLOCK_TEST_CNT 500
 #define ENCODER_CALIB_CNT 2000
 #define FLASH_MAGIC 0x48454E43u
-#define FLASH_VERSION 3u
+#define FLASH_VERSION 4u
 
 #define ENCODER_COMP_ANGLE (0.f)
 #define ENCODER_DISCONNECT_RAWDATA_THRESHOLD 260
@@ -327,6 +327,7 @@ typedef struct {
     uint32_t rx_id;
     Foc_MotorData_s motor_data;
     FocAlg_HallEncoder_Flash_s encoder_params;
+    uint32_t encoder_calib_valid;
 
     uint32_t crc32;
 }Foc_FlashParams_s;
@@ -373,7 +374,6 @@ typedef struct {
     FocAlg_NotchFilter_s speed_notch_filter;
 
     bool is_velocity_controlled;
-    bool is_new_motor;
     uint16_t openloop_cnt;
 
     Foc_target_s cmd_target;

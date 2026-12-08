@@ -9,6 +9,9 @@
 #ifndef VESC_F4_FOCAPP_H
 #define VESC_F4_FOCAPP_H
 
+#include "BspFlash.h"
+#include "FocAlg.h"
+
 /* 设定值常数定义 */
 #define CALIB_CNT 10000.f
 #define ENCODER_CALIB_OMEGA 40.f
@@ -29,12 +32,26 @@
 typedef void (*StateFunc)(void);
 
 typedef enum {
-    MOTOR_PARAM_UNKNOW = 0,
-    MOTOR_PARAM_READY,
-    MOTOR_PARAM_UPDATED,
-    MOTOR_PARAM_WRITING,
-    MOTOR_PARAM_SAVED,
-} FocApp_MotorParam_State_s;
+    APP_FLASH_IDLE = 0,
+    APP_FLASH_PENDING,
+    APP_FLASH_WRITING,
+    APP_FLASH_COMPLETE,
+    APP_FLASH_SAVED,
+    APP_FLASH_FAILED,
+}FocApp_FlashState_e;
+
+typedef enum {
+    APP_CONFIG_ACCEPTED = 0,
+    APP_CONFIG_BUSY,
+    APP_CONFIG_INVALID_STATE,
+}FocApp_ConfigResult_e;
+
+typedef struct {
+    volatile FocApp_FlashState_e state;
+    Foc_MotorType_e motor_type;
+    BspFlashResult_e result;
+    Foc_FlashParams_s params;
+}FocApp_FlashRequest_s;
 
 typedef enum {
     APP_RUN_SELFTEST = 0,
@@ -99,7 +116,9 @@ typedef struct {
 
 void FocApp_BspInit(void);
 void FocApp_Poll(void);
-void FocApp_FlashWriteSet(void);
+/* MOTOR_UNKNOW 保存当前校准，具体型号请求切型。由 TIM2 Shell 提交。 */
+FocApp_ConfigResult_e FocApp_FlashWriteSet(Foc_MotorType_e motor_type);
+FocApp_FlashState_e FocApp_FlashGetStatus(BspFlashResult_e *result, bool *save_ready);
 void FocApp_UpdateLowFreqData(void);
 void Foc_StateMachineRuntime(void);
 

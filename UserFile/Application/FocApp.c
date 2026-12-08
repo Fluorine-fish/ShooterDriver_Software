@@ -16,6 +16,7 @@
 #include "BspCan.h"
 #include "BspFlash.h"
 #include "ShellPort.h"
+#include <stddef.h>
 #include "string.h"
 #include "math.h"
 
@@ -30,75 +31,165 @@ float debug_target_iq = 0.4f;
 float debug_current_controller_crossfreq = 900.f;
 float debug_closeloop_target_rpm = 1000.f;
 
-volatile FocApp_MotorParam_State_s motorparma_status = MOTOR_PARAM_UNKNOW;
-volatile Foc_MotorData_s shadow_motor_data = {.motor_type = MOTOR_UNKNOW};
-static volatile BspFlash_WriteStatue_e flash_write_state = BSP_FLASH_IDLE;
+static FocApp_FlashRequest_s flash_request;
+static volatile FocApp_RunStateMachine_s foc_run_state = {
+    .state = APP_RUN_SELFTEST,
+    .event = APP_RUN_EVENT_SELFTEST,
+};
+static volatile FocApp_StateMachine_s foc_state = {
+    .state = APP_STATE_RESET,
+    .event = APP_EVENT_RESET,
+};
+
+static bool FocApp_MotorDataValid(const Foc_MotorData_s *data) {
+    return (data->motor_type == MOTOR_M2006 || data->motor_type == MOTOR_M3508) &&
+           isfinite(data->rs) && data->rs > 0.f &&
+           isfinite(data->ls) && data->ls > 0.f &&
+           isfinite(data->pole_pairs) && data->pole_pairs > 0.f &&
+           isfinite(data->current_controller_cross_freq) && data->current_controller_cross_freq > 0.f &&
+           isfinite(data->iq_target_ramp_acc_rate) && data->iq_target_ramp_acc_rate > 0.f &&
+           isfinite(data->iq_target_ramp_dec_rate) && data->iq_target_ramp_dec_rate > 0.f;
+}
 
 void FocApp_BspInit(void) {
+    Foc_FlashParams_s stored = {0};
     uint32_t length;
-    BspFlashResult_e result = BspFlash_ReadRecord(BSP_FLASH_KEY_MOTOR_PARAMS,
-        &Foc.flash_params, sizeof(Foc_FlashParams_s), &length);
+    uint32_t tx_id = 0x201U;
+    uint32_t rx_id = 0x200U;
+    BspFlashResult_e result = BspFlash_ReadRecord(BSP_FLASH_KEY_MOTOR_PARAMS, &stored, sizeof(stored), &length);
 
-    if (result != BSP_FLASH_OK || length != sizeof(Foc_FlashParams_s)) {
-        // 从Flash读取校准信息
-        memset(&Foc.flash_params, 0, sizeof(Foc_FlashParams_s));
+    // v2 没有电机参数，v3 没有校准有效标志。三个版本的头部和 CAN ID 布局相同。
+    const uint32_t v2_size = offsetof(Foc_FlashParams_s, motor_data) + sizeof(stored.encoder_params) + sizeof(stored.crc32);
+    const uint32_t v3_size = offsetof(Foc_FlashParams_s, encoder_calib_valid) + sizeof(stored.crc32);
+    const bool matching_size = (stored.version == 2U && length == v2_size) ||
+                               (stored.version == 3U && length == v3_size) ||
+                               (stored.version == FLASH_VERSION && length == sizeof(stored));
+    if (result == BSP_FLASH_OK && matching_size && stored.magic == FLASH_MAGIC && stored.size == length) {
+        uint32_t stored_crc;
+        const size_t crc_offset = length - sizeof(stored_crc);
+        memcpy(&stored_crc, (const uint8_t *)&stored + crc_offset, sizeof(stored_crc));
+        if (stored_crc == FocAlg_Crc32_Calc(&stored, crc_offset)) {
+            if (stored.tx_id <= 0x7FFU && stored.rx_id <= 0x7FFU) {
+                tx_id = stored.tx_id;
+                rx_id = stored.rx_id;
+            }
+            if (stored.version != 2U && FocApp_MotorDataValid(&stored.motor_data)) {
+                if (stored.version == 3U) {
+                    stored.version = FLASH_VERSION;
+                    stored.size = sizeof(stored);
+                    stored.encoder_params = (FocAlg_HallEncoder_Flash_s){0};
+                    stored.encoder_calib_valid = 0U;
+                    stored.crc32 = FocAlg_Crc32_Calc(&stored, offsetof(Foc_FlashParams_s, crc32));
+                }
+                Foc.flash_params = stored;
+            }
+        }
     }
 
     BspDwt_Init();
     BspAdc_Init();
-
-    // 使用Flash存储的id数据
-    if (Foc.flash_params.crc32 == FocAlg_Crc32_Calc(&Foc.flash_params, sizeof(Foc_FlashParams_s) - sizeof(uint32_t))
-        && Foc.flash_params.magic == FLASH_MAGIC && Foc.flash_params.version == FLASH_VERSION) {
-        BspCan_Init(&Can1, &hcan1, Foc.flash_params.tx_id, Foc.flash_params.rx_id, CAN_TIMEOUT_MS);
-    }else{
-        BspCan_Init(&Can1, &hcan1, 0x201, 0x200, CAN_TIMEOUT_MS);
-    }
-
+    BspCan_Init(&Can1, &hcan1, tx_id, rx_id, CAN_TIMEOUT_MS);
+    BspTimer_DisablePWM();
     BspTimer_Init();
 }
 
 void FocApp_Poll(void) {
-    if (flash_write_state != BSP_FLASH_WRITING) return;
+    if (flash_request.state != APP_FLASH_WRITING) return;
     __DMB();
 
-    BspFlashResult_e flash_write_result = BspFlash_WriteRecord(BSP_FLASH_KEY_MOTOR_PARAMS,
-        &Foc.flash_params, sizeof(Foc_FlashParams_s));
-
-    if (flash_write_result == BSP_FLASH_OK) {
-        flash_write_state = BSP_FLASH_DONE;
-        if (motorparma_status == MOTOR_PARAM_WRITING) motorparma_status = MOTOR_PARAM_SAVED;
+    Foc_FlashParams_s *params = &flash_request.params;
+    BspFlashResult_e result = BSP_FLASH_BAD_ARGUMENT;
+    if (FocApp_MotorDataValid(&params->motor_data)) {
+        result = BspFlash_WriteRecord(BSP_FLASH_KEY_MOTOR_PARAMS, params, sizeof(*params));
     }
+    if (result == BSP_FLASH_OK) {
+        Foc_FlashParams_s readback;
+        uint32_t length;
+        result = BspFlash_ReadRecord(BSP_FLASH_KEY_MOTOR_PARAMS, &readback, sizeof(readback), &length);
+        if (result == BSP_FLASH_OK) {
+            if (length == sizeof(readback) && memcmp(&readback, params, sizeof(readback)) == 0) {
+                *params = readback;
+            }else {
+                result = BSP_FLASH_CORRUPT;
+            }
+        }
+    }
+    flash_request.result = result;
     __DMB();
+    flash_request.state = APP_FLASH_COMPLETE;
 }
 
-void FocApp_FlashWriteSet(void) {
-    flash_write_state = BSP_FLASH_PENDING;
+FocApp_ConfigResult_e FocApp_FlashWriteSet(Foc_MotorType_e motor_type) {
+    const FocApp_FlashState_e state = flash_request.state;
+    if (state == APP_FLASH_PENDING || state == APP_FLASH_WRITING || state == APP_FLASH_COMPLETE) {
+        return APP_CONFIG_BUSY;
+    }
+    if (foc_state.state == APP_STATE_FAULT || foc_state.event == APP_EVENT_FAULT) {
+        return APP_CONFIG_INVALID_STATE;
+    }
+    if (motor_type == MOTOR_UNKNOW) {
+        if (foc_state.state != APP_STATE_RUN || foc_run_state.state != APP_RUN_STBY || !Foc.encoder.is_calibrated) {
+            return APP_CONFIG_INVALID_STATE;
+        }
+    }else if (motor_type != MOTOR_M2006 && motor_type != MOTOR_M3508) {
+        return APP_CONFIG_INVALID_STATE;
+    }
+
+    flash_request.motor_type = motor_type;
+    __DMB();
+    flash_request.state = APP_FLASH_PENDING;
+    return APP_CONFIG_ACCEPTED;
+}
+
+FocApp_FlashState_e FocApp_FlashGetStatus(BspFlashResult_e *result, bool *save_ready) {
+    const FocApp_FlashState_e state = flash_request.state;
+    __DMB();
+    *result = state == APP_FLASH_FAILED ? flash_request.result : BSP_FLASH_OK;
+    *save_ready = foc_state.state == APP_STATE_RUN && foc_state.event != APP_EVENT_FAULT &&
+                  foc_run_state.state == APP_RUN_STBY && Foc.encoder.is_calibrated &&
+                  (state == APP_FLASH_IDLE || state == APP_FLASH_SAVED || state == APP_FLASH_FAILED);
+    return state;
 }
 
 static void FocApp_FlashPrepareWrite(void) {
-    Foc_FlashParams_s *params = &Foc.flash_params;
-
-    params->magic = FLASH_MAGIC;
-    params->version = FLASH_VERSION;
-    params->size = sizeof(*params);
-    params->tx_id = Can1.tx_id;
-    params->rx_id = Can1.rx_id;
-
-    params->motor_data.motor_type = shadow_motor_data.motor_type;
-    params->motor_data.pole_pairs = shadow_motor_data.pole_pairs;
-    params->motor_data.rs = shadow_motor_data.rs;
-    params->motor_data.ls = shadow_motor_data.ls;
-    params->motor_data.pole_pairs = shadow_motor_data.pole_pairs;
-    params->motor_data.current_controller_cross_freq = shadow_motor_data.current_controller_cross_freq;
-    params->motor_data.iq_target_ramp_acc_rate = shadow_motor_data.iq_target_ramp_acc_rate;
-    params->motor_data.iq_target_ramp_dec_rate = shadow_motor_data.iq_target_ramp_dec_rate;
-
-    params->encoder_params = Foc.encoder.flash;
-    params->crc32 = FocAlg_Crc32_Calc(
-        params, offsetof(Foc_FlashParams_s, crc32));
-
-    flash_write_state = BSP_FLASH_WRITING;
+    static const Foc_MotorData_s motor_presets[] = {
+        [MOTOR_M2006] = {
+            .motor_type = MOTOR_M2006,
+            .rs = M2006_MOTOR_RS,
+            .ls = M2006_MOTOR_LS,
+            .pole_pairs = M2006_MOTOR_POLE_PAIRS,
+            .current_controller_cross_freq = M2006_CURRENT_CONTROLLER_CROSS_FREQ,
+            .iq_target_ramp_acc_rate = M2006_IQ_TARGET_RAMP_ACC_RATE,
+            .iq_target_ramp_dec_rate = M2006_IQ_TARGET_RAMP_DEC_RATE,
+        },
+        [MOTOR_M3508] = {
+            .motor_type = MOTOR_M3508,
+            .rs = M3508_MOTOR_RS,
+            .ls = M3508_MOTOR_LS,
+            .pole_pairs = M3508_MOTOR_POLE_PAIRS,
+            .current_controller_cross_freq = M3508_CURRENT_CONTROLLER_CROSS_FREQ,
+            .iq_target_ramp_acc_rate = M3508_IQ_TARGET_RAMP_ACC_RATE,
+            .iq_target_ramp_dec_rate = M3508_IQ_TARGET_RAMP_DEC_RATE,
+        },
+    };
+    __DMB();
+    const Foc_MotorType_e motor_type = flash_request.motor_type;
+    Foc_FlashParams_s *params = &flash_request.params;
+    *params = (Foc_FlashParams_s){
+        .magic = FLASH_MAGIC,
+        .version = FLASH_VERSION,
+        .size = sizeof(*params),
+        .tx_id = Can1.tx_id,
+        .rx_id = Can1.rx_id,
+        .motor_data = motor_type == MOTOR_UNKNOW ? Foc.motor_data : motor_presets[motor_type],
+    };
+    if (motor_type == MOTOR_UNKNOW) {
+        params->encoder_params = Foc.encoder.flash;
+        params->encoder_calib_valid = 1U;
+    }
+    params->crc32 = FocAlg_Crc32_Calc(params, offsetof(Foc_FlashParams_s, crc32));
+    __DMB();
+    flash_request.state = APP_FLASH_WRITING;
 }
 
 void FocApp_DisableOutput(void) {
@@ -126,7 +217,6 @@ static void FocApp_EncoderCalibrate() {
 
     if (encoder_cali_cnt == 9) {
         Foc.encoder.is_calibrated = FocAlg_HallEncoder_Calib(&Foc.encoder, Adc.raw_data.encoder_raw, Foc.theta_e);
-        if (Foc.encoder.is_calibrated) FocApp_FlashWriteSet();
     }
     encoder_cali_cnt = (encoder_cali_cnt > 9) ? 0 : encoder_cali_cnt + 1;
 }
@@ -248,11 +338,6 @@ void FocApp_IfOpenLoop(void) {
     BspTimer_SetDuty(Foc.duty[0], Foc.duty[1], Foc.duty[2]);
 }
 
-static void FocApp_DisableState() {
-    FocApp_UpdateDqFeedback();
-    FocApp_DisableOutput();
-}
-
 static void FocApp_ZeroTorque() {
     FocApp_UpdateDqFeedback();
 
@@ -268,7 +353,7 @@ static void FocApp_ZeroTorque() {
     voltage_dq[0] = FocAlg_BackCalcPIController_Calc(&Foc.id_controller, Foc.target_i_dq[0], Foc.fdb_i_dq[0]);
     voltage_dq[1] = FocAlg_BackCalcPIController_Calc(&Foc.iq_controller, Foc.target_i_dq[1], Foc.fdb_i_dq[1]);
 #endif
-    FocAlg_DqCurrentCrossCouplingFeedforward(Foc.fdb_omega_e, Foc.motor_data.rs, Foc.motor_data.ls,
+    FocAlg_DqCurrentCrossCouplingFeedforward(Foc.fdb_omega_e, Foc.motor_data.ls, Foc.motor_data.ls,
         Foc.fdb_i_dq, voltage_dq);
 
     FocAlg_DqVoltageVectorClamp(&Foc, voltage_dq);
@@ -411,14 +496,7 @@ void FocApp_SlowLoop(void) {
     FocApp_ControllerParamsUpdate(&Foc);
 }
 
-uint16_t delay_cnt = 0;
-
 /*-------------命令状态机--------------*/
-
-FocApp_RunStateMachine_s foc_run_state ={
-    .state = APP_RUN_SELFTEST,
-    .event = APP_RUN_EVENT_SELFTEST,
-};
 
 void Run_State_Selftest(void) {
     foc_run_state.state = APP_RUN_SELFTEST;
@@ -429,8 +507,10 @@ void Run_State_Selftest(void) {
         if (!Foc.encoder.is_calibrated) return;
     }
 
-    if (flash_write_state == BSP_FLASH_PENDING) {
-        foc_run_state.event = APP_RUN_EVENT_FLASH_WRITE;
+    if (Foc.flash_params.encoder_calib_valid != 1U) {
+        BspTimer_DisablePWM();
+        FocApp_DisableOutput();
+        foc_run_state.event = APP_RUN_EVENT_SELFTEST_DONE;
     } else if (!foc_boot_finished) {
         FocApp_BeepStartUpCharm();
     } else {
@@ -441,8 +521,9 @@ void Run_State_Selftest(void) {
 void Run_State_Standby(void) {
     foc_run_state.state = APP_RUN_STBY;
 
-    if (flash_write_state == BSP_FLASH_PENDING) {
-        foc_run_state.event = APP_RUN_EVENT_FLASH_WRITE;
+    if (Foc.flash_params.encoder_calib_valid != 1U || flash_request.state == APP_FLASH_FAILED) {
+        FocApp_UpdateDqFeedback();
+        foc_run_state.event = APP_RUN_EVENT_STBY;
         return;
     }
 
@@ -486,20 +567,23 @@ void Run_State_Flash(void) {
         FocApp_DisableOutput();
         BspTimer_DisablePWM();
 
-        // 在交给主循环前固定本次记录，Shell 后续请求只会置位。
         FocApp_FlashPrepareWrite();
     }
 
     FocApp_UpdateDqFeedback();
-    if (flash_write_state != BSP_FLASH_DONE) return;
+    if (flash_request.state != APP_FLASH_COMPLETE) return;
+    __DMB();
 
-    BspTimer_RecoverPWM();
-
-    if (foc_boot_finished) {
-        foc_run_state.event = APP_RUN_EVNET_FLASH_WRITE_DONE;
-    }else {
+    const bool saved = flash_request.result == BSP_FLASH_OK;
+    if (saved) {
+        Foc.flash_params = flash_request.params;
+        if (Foc.error_code == 0) BspTimer_RecoverPWM();
+    }
+    foc_run_state.event = APP_RUN_EVNET_FLASH_WRITE_DONE;
+    if (saved && !foc_boot_finished) {
         foc_run_state.event = APP_RUN_EVENT_SELFTEST;
     }
+    flash_request.state = saved ? APP_FLASH_SAVED : APP_FLASH_FAILED;
 }
 
 // 任意异常跳转都会回到Run_State_Standby进入失能状态
@@ -521,11 +605,6 @@ static void Foc_RunStateMachineRuntime(void) {
 }
 
 /*--------------主状态机--------------*/
-
-FocApp_StateMachine_s foc_state ={
-    .state = APP_STATE_RESET,
-    .event = APP_EVENT_RESET,
-};
 
 static void FocApp_UpdateEncoderDisconnect(void) {
     if (FocAlg_HallEncoder_DisconnectDaemon_Check(&Foc.encoder, Adc.raw_data.encoder_raw) &&
@@ -563,6 +642,7 @@ void State_Reset(void) {
         BspTimer_DisablePWM();
         FocApp_DisableOutput();
         Foc.align_cnt = 0;
+        foc_boot_finished = 0;
     }
     foc_state.state = APP_STATE_RESET;
 
@@ -572,60 +652,30 @@ void State_Reset(void) {
     FocBsp_GreenLedON();
     FocBsp_BlueLedON();
 
-    uint32_t length;
-    BspFlashResult_e result;
-
-    Foc.is_new_motor = false;
-
-    switch (motorparma_status) {
-        case MOTOR_PARAM_UNKNOW:
-            // 使用Flash存储的motor数据
-            if (Foc.flash_params.crc32 == FocAlg_Crc32_Calc(&Foc.flash_params, sizeof(Foc_FlashParams_s) - sizeof(uint32_t))
-                && Foc.flash_params.magic == FLASH_MAGIC && Foc.flash_params.version == FLASH_VERSION) {
-                Foc_MotorData_s* data = &Foc.flash_params.motor_data;
-
-                Foc.motor_data = *data;
-                shadow_motor_data = *data;
-
-                motorparma_status = MOTOR_PARAM_READY;
+    foc_state.event = APP_EVENT_RESET;
+    switch (flash_request.state) {
+        case APP_FLASH_IDLE:
+            if (Foc.flash_params.motor_data.motor_type != MOTOR_UNKNOW) {
+                Foc.motor_data = Foc.flash_params.motor_data;
+                foc_state.event = APP_EVENT_RESET_DONE;
             }
             break;
-
-        case MOTOR_PARAM_UPDATED:
+        case APP_FLASH_PENDING:
             FocApp_FlashPrepareWrite();
-
-            motorparma_status = MOTOR_PARAM_WRITING;
             break;
-
-        case MOTOR_PARAM_SAVED:
-            result = BspFlash_ReadRecord(BSP_FLASH_KEY_MOTOR_PARAMS,
-                &Foc.flash_params, sizeof(Foc_FlashParams_s), &length);
-
-            if (result != BSP_FLASH_OK || length != sizeof(Foc_FlashParams_s)) {
-                // 从Flash读取校准信息
-                memset(&Foc.flash_params, 0, sizeof(Foc_FlashParams_s));
-            }
-
-            if (Foc.flash_params.crc32 == FocAlg_Crc32_Calc(&Foc.flash_params, sizeof(Foc_FlashParams_s) - sizeof(uint32_t))
-                && Foc.flash_params.magic == FLASH_MAGIC && Foc.flash_params.version == FLASH_VERSION) {
-                Foc_MotorData_s* data = &Foc.flash_params.motor_data;
-
-                Foc.motor_data = *data;
-                shadow_motor_data = *data;
-
-                Foc.is_new_motor = true;
-                motorparma_status = MOTOR_PARAM_READY;
+        case APP_FLASH_COMPLETE:
+            __DMB();
+            if (flash_request.result == BSP_FLASH_OK) {
+                Foc.flash_params = flash_request.params;
+                Foc.motor_data = Foc.flash_params.motor_data;
+                foc_state.event = APP_EVENT_RESET_DONE;
+                flash_request.state = APP_FLASH_SAVED;
+            }else {
+                flash_request.state = APP_FLASH_FAILED;
             }
             break;
-
-        case MOTOR_PARAM_READY: case MOTOR_PARAM_WRITING:
+        default:
             break;
-    }
-
-    if (motorparma_status == MOTOR_PARAM_READY) {
-        foc_state.event = APP_EVENT_RESET_DONE;
-    }else {
-        foc_state.event = APP_EVENT_RESET;
     }
 }
 
@@ -637,7 +687,6 @@ void State_Init(void) {
     slowloop_cnt = 0;
 
     if (foc_state.state == APP_STATE_FAULT) {
-        BspTimer_RecoverPWM(); //没有关闭时基时不用Start函数
         Foc.align_cnt = 0; // 复位cnt重新对齐
     }
 
@@ -674,9 +723,7 @@ void State_Init(void) {
         true, SPEED_COMP_START_SPEED_RPM, SPEED_COMP_FULL_SPEED_RPM,
         SPEED_COMP_DELAY_US, motor_data->pole_pairs);
     FocAlg_HallEncoder_DisconnectDaemon_Init(&Foc.encoder.disconnect_daemon, 50);
-#ifndef ENCODER_NEED_CALIB
     FocAlg_HallEncoder_ApplyCalibration(&Foc);
-#endif
 
     FocAlg_BackCalcPIController_Init(&Foc.id_controller,
         motor_data->current_controller_cross_freq * DOUBLE_PI * motor_data->ls,
@@ -729,7 +776,7 @@ void State_Ready(void) {
     FocBsp_BlueLedON();
     FocBsp_GreenLedOFF();
 
-    if (motorparma_status == MOTOR_PARAM_UPDATED) {
+    if (flash_request.state == APP_FLASH_PENDING) {
         foc_state.event = APP_EVENT_RESET;
         return;
     }
@@ -754,7 +801,7 @@ void State_Calib(void) {
     FocBsp_BlueLedON();
     FocBsp_GreenLedOFF();
 
-    if (motorparma_status == MOTOR_PARAM_UPDATED) {
+    if (flash_request.state == APP_FLASH_PENDING) {
         foc_state.event = APP_EVENT_RESET;
         return;
     }
@@ -801,7 +848,7 @@ void State_Align(void) {
     FocBsp_BlueLedON();
     FocBsp_GreenLedOFF();
 
-    if (motorparma_status == MOTOR_PARAM_UPDATED) {
+    if (flash_request.state == APP_FLASH_PENDING) {
         foc_state.event = APP_EVENT_RESET;
         return;
     }
@@ -835,29 +882,43 @@ void State_Run(void) {
     BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
 
-    if (motorparma_status == MOTOR_PARAM_UPDATED) {
-        foc_state.event = APP_EVENT_RESET;
-        return;
-    }
-
-    // 写入完成前留在 FLASH，避免故障鸣叫重新打开 PWM。
-    if (flash_write_state != BSP_FLASH_WRITING) {
+    // 写入期间保持 PWM 关断，写完后先检查故障再恢复输出。
+    if (flash_request.state != APP_FLASH_WRITING) {
         FocApp_UpdateErrorCode();
-        if (Foc.error_code != 0) {
+        const bool finishing_flash = foc_run_state.state == APP_RUN_FLASH &&
+                                     foc_run_state.event == APP_RUN_EVENT_FLASH;
+        if (Foc.error_code != 0 && !finishing_flash) {
             foc_state.event = APP_EVENT_FAULT;
             return;
         }
     }
 
+    if (flash_request.state == APP_FLASH_PENDING) {
+        __DMB();
+        if (flash_request.motor_type != MOTOR_UNKNOW) {
+            foc_state.event = APP_EVENT_RESET;
+            return;
+        }
+        if (foc_run_state.state == APP_RUN_STBY) {
+            foc_run_state.event = APP_RUN_EVENT_FLASH_WRITE;
+        }else {
+            flash_request.result = BSP_FLASH_BAD_CONTEXT;
+            flash_request.state = APP_FLASH_FAILED;
+        }
+    }
     Foc_RunStateMachineRuntime();
 
-    foc_state.event = APP_EVENT_RUN;
+    foc_state.event = Foc.error_code == 0 ? APP_EVENT_RUN : APP_EVENT_FAULT;
 }
 
 static uint32_t fault_cnt = 0;
 static uint16_t encoder_alarm_clear_cnt = 0;
 void State_Fault(void) {
     foc_state.state = APP_STATE_FAULT;
+    if (flash_request.state == APP_FLASH_PENDING) {
+        flash_request.result = BSP_FLASH_BAD_CONTEXT;
+        flash_request.state = APP_FLASH_FAILED;
+    }
 
     BspAdc_UpdateData(Foc.duty);
     FocApp_Update();
@@ -944,7 +1005,8 @@ void State_Fault(void) {
         encoder_alarm_clear_cnt = 0;
     }
 
-    if (encoder_alarm && fault_limits_ok) {
+    if (encoder_alarm && fault_limits_ok && Foc.flash_params.encoder_calib_valid == 1U &&
+        flash_request.state != APP_FLASH_FAILED) {
         FocApp_BeepError();
     } else {
         FocApp_DisableOutput();

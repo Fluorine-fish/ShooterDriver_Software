@@ -141,16 +141,12 @@ void FocAlg_HallEncoder_Init(FocAlg_HallEncoder_s* encoder,
 void FocAlg_HallEncoder_ApplyCalibration(Foc_s *foc) {
     if (foc == NULL) return;
 
-    if (foc->is_new_motor) {
-        foc->is_new_motor = false;
-        return;
-    }
-
     FocAlg_HallEncoder_s* encoder = &foc->encoder;
-    Foc_FlashParams_s* flash = &foc->flash_params;
+    const Foc_FlashParams_s* flash = &foc->flash_params;
 
     if (flash->magic != FLASH_MAGIC || flash->version != FLASH_VERSION ||
         flash->size != sizeof(Foc_FlashParams_s) ||
+        flash->encoder_calib_valid != 1U ||
         flash->crc32 != FocAlg_Crc32_Calc(flash, sizeof(*flash) - sizeof(flash->crc32))) {
         return;
     }

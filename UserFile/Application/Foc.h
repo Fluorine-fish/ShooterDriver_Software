@@ -10,8 +10,6 @@
 #ifndef VESC_F4_FOC_H
 #define VESC_F4_FOC_H
 
-// #define ENCODER_NEED_CALIB
-
 #define AUTO_KIRCHHOFF
 
 #define UVLO 7.f

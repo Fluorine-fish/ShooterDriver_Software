@@ -49,13 +49,6 @@
 #define BSP_FLASH_KEY_MOTOR_PARAMS 0x100U
 
 typedef enum {
-    BSP_FLASH_IDLE = 0,
-    BSP_FLASH_PENDING = 1,
-    BSP_FLASH_WRITING = 2,
-    BSP_FLASH_DONE = 3,
-}BspFlash_WriteStatue_e;
-
-typedef enum {
     BSP_FLASH_OK = 0,
     BSP_FLASH_NOT_FOUND,
     BSP_FLASH_FULL,

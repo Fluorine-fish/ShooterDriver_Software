@@ -7,6 +7,7 @@
 *   @note
 */
 #include "stdio.h"
+#include "string.h"
 #include "shell.h"
 #include "ShellReply.h"
 #include "FocComm.h"
@@ -69,18 +70,20 @@ static int ShellSystem_ParamsSave(int argc, char *argv[]) {
         return -1;
     }
 
-    FocApp_FlashWriteSet();
-
-    ShellReply_Line("Flash Write Set!");
-
-    return 0;
+    const FocApp_ConfigResult_e result = FocApp_FlashWriteSet(MOTOR_UNKNOW);
+    if (result == APP_CONFIG_ACCEPTED) {
+        ShellReply_Line("Save request accepted");
+        return 0;
+    }
+    ShellReply_Line(result == APP_CONFIG_BUSY ? "ERR Flash busy" : "ERR Save requires calibrated standby");
+    return -1;
 }
 
 /** @brief 获取电调当前配置的电机类型 */
 static int ShellSystem_GetMotorType(int argc, char *argv[]) {
     (void)argv;
     if (argc != 1) {
-        ShellReply_Line("ERR usage: config_get_can_status");
+        ShellReply_Line("ERR usage: config_get_motortype");
         return -1;
     }
 
@@ -88,28 +91,54 @@ static int ShellSystem_GetMotorType(int argc, char *argv[]) {
 
     if (type == 1) ShellReply_Line("Motor Type: M2006");
     else if (type == 2) ShellReply_Line("Motor Type: M3508");
-    else ShellReply_Line("ERR usage: Unknown Motor Type!");
+    else ShellReply_Line("Motor Type: unconfigured");
 
     return 0;
 }
 
-static int ShellConfig_SetMotorType(char type) {
-    if (type < 1 || type > 2) {
-        ShellReply_Line("ERR usage: Unknown Motor Type!");
+static int ShellConfig_SetMotorType(int argc, char *argv[]) {
+    if (argc != 2 || (strcmp(argv[1], "1") != 0 && strcmp(argv[1], "2") != 0)) {
+        ShellReply_Line("ERR usage: config_set_motortype <1|2>");
         return -1;
     }
 
-    int status = FocComm_SetMotorType(type);
+    const Foc_MotorType_e type = argv[1][0] == '1' ? MOTOR_M2006 : MOTOR_M3508;
+    const FocApp_ConfigResult_e result = FocApp_FlashWriteSet(type);
+    if (result == APP_CONFIG_ACCEPTED) {
+        ShellReply_Line(type == MOTOR_M2006 ? "M2006 request accepted" : "M3508 request accepted");
+        return 0;
+    }
+    ShellReply_Line(result == APP_CONFIG_BUSY ? "ERR Flash busy" : "ERR Clear fault before selecting motor");
+    return -1;
+}
 
-    char msg[32];
-    if (status != 0)  return -1;
-
-    if (type == 1) {
-        ShellReply_Line("Set Motor Type: M2006!");
-    }else if (type == 2) {
-        ShellReply_Line("Set Motor Type: M3508!");
+static int ShellConfig_GetFlashStatus(int argc, char *argv[]) {
+    (void)argv;
+    if (argc != 1) {
+        ShellReply_Line("ERR usage: config_get_flash_status");
+        return -1;
     }
 
+    BspFlashResult_e result;
+    bool save_ready;
+    const FocApp_FlashState_e state = FocApp_FlashGetStatus(&result, &save_ready);
+    if (state == APP_FLASH_FAILED) {
+        switch (result) {
+            case BSP_FLASH_FULL: ShellReply_Line("ERR Flash log full"); break;
+            case BSP_FLASH_CORRUPT: ShellReply_Line("ERR Flash record verification failed"); break;
+            case BSP_FLASH_NOT_FOUND: ShellReply_Line("ERR Flash record missing after write"); break;
+            case BSP_FLASH_BAD_ARGUMENT: ShellReply_Line("ERR Invalid Flash parameters"); break;
+            case BSP_FLASH_BAD_CONTEXT: ShellReply_Line("ERR Flash request unavailable in current state"); break;
+            default: ShellReply_Line("ERR Flash I/O failed"); break;
+        }
+    }else if (state == APP_FLASH_SAVED) {
+        ShellReply_Line("Flash: saved and verified");
+    }else if (state != APP_FLASH_IDLE) {
+        ShellReply_Line("Flash: busy");
+    }else {
+        ShellReply_Line("Flash: idle");
+    }
+    ShellReply_Line(save_ready ? "Calibration: ready to save" : "Calibration: save unavailable");
     return 0;
 }
 
@@ -139,6 +168,11 @@ SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) |
                  config_get_motortype, ShellSystem_GetMotorType, get motor type);
 
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) |
-                 SHELL_CMD_TYPE(SHELL_TYPE_CMD_FUNC) |
+                 SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
                  SHELL_CMD_DISABLE_RETURN,
                  config_set_motortype, ShellConfig_SetMotorType, set motor type);
+
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) |
+                 SHELL_CMD_TYPE(SHELL_TYPE_CMD_MAIN) |
+                 SHELL_CMD_DISABLE_RETURN,
+                 config_get_flash_status, ShellConfig_GetFlashStatus, get flash status);
