@@ -20,6 +20,6 @@ bool BootLoader_WriteApp(uint32_t offset, const uint8_t *data, uint32_t length);
 void BootLoader_ReadInfo(BootInfo_s *info);
 bool BootLoader_WriteInfo(const BootInfo_s *info);
 
-void IapUsb_Init(bool stay);
+void IapUsb_Init(void);
 void IapUsb_Poll(void);
 #endif //VESC_F4_BOOTLOADER_H

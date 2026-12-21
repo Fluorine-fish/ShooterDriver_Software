@@ -42,6 +42,14 @@ cmake --build BootLoader/build/Debug
 
 `Release` 同理。输出为 `build/Debug/VESC_F4.bin` 与 `BootLoader/build/Debug/BootLoader.bin`。BootLoader 的 Debug 也用 `-Os` 保证32 KB预算，并保留调试信息。链接器会拒绝分区溢出；APP 的 SystemInit 通过 CMake 编译定义把 VTOR 设置到 `0x08008000`。
 
+生成一次性 SWD 烧录的 BootLoader + APP 合并镜像：
+
+```sh
+cmake --build --preset Release --target package_firmware
+```
+
+输出为 `build/Release/VESC_F4_Boot_App.bin`，烧录地址为 `0x08000000`。该目标会构建 Release BootLoader、强制关闭 `BOOT_DEBUG_DIRECT_APP`，并在镜像中写入匹配 APP CRC 的 VALID BootInfo。独立 `VESC_F4.bin` 仍用于 VCP IAP 脚本升级 APP。
+
 首次用 SWD 烧录 BootLoader 到 `0x08000000` 后，可通过 USB IAP 安装 APP 并生成 BootInfo。SWD 调试时 APP 的烧录地址为 `0x08008000`。IAP 先擦除 Sector 10，再擦除 APP 所在的 Sector 2–9。
 
 BootLoader 的 `.ioc`、HAL 模块、初始化函数和编译源列表均已关闭 ADC1/2/3、CAN1、TIM1/2；保留 HSE/PLL（USB 48 MHz）、SysTick、USB CDC、SWD 和 GPIO。PB0/PB1 两灯高电平常亮；PA8/9/10、PB13/14/15 六路功率管输入固定低电平。
@@ -64,7 +72,7 @@ Windows 把端口换为 `COM3` 等实际名称。脚本先验证 bin 向量，�
 
 也可以手动在 LetterShell 输入 `bootloader`，关闭串口终端，再执行不带 `--enter-app` 的升级命令。烧录工具和串口终端不能同时占用同一端口。
 
-正常上电从 USB 初始化完成后开始等待5秒；窗口内收到 `U/u` 就持续留在 IAP。无有效 APP、升级中或校验失败时自动留在 IAP。没有 USB 主机时也会按时启动有效 APP，不无限等待枚举。BootLoader 产品字符串为 `F4Driver BootLoader`，沿用 APP 的 VID/PID 和芯片 UID 序列号；USB 设备在 APP/BootLoader 切换时会重新枚举。
+正常上电后立即检查 BootInfo 与 APP 向量并启动有效 APP，不等待 USB 主机枚举。APP 通过 `bootloader` 命令请求升级时，BootLoader 消费复位邮箱并留在 IAP；无有效 APP、升级中或校验失败时也留在 IAP。BootLoader 产品字符串为 `F4Driver BootLoader`，沿用 APP 的 VID/PID 和芯片 UID 序列号；USB 设备在 APP/BootLoader 切换时会重新枚举。
 
 已在 BootLoader 状态时：
 

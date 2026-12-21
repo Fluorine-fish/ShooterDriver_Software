@@ -125,7 +125,7 @@ void SimReset(int erase) {
     words_until_failure = -1;
     connected = true; erase_fail = program_fail = false;
     erase_count = jump_count = 0;
-    IapUsb_Init(true);
+    IapUsb_Init();
     IapUsb_Poll();
 }
 void SimReceive(const uint8_t *data, uint32_t length) {
@@ -147,7 +147,7 @@ void SimReconnect(void) {
     connected = true; ++generation; rx_head = rx_tail = tx_length = 0;
     IapUsb_Poll();
 }
-void SimWaitBoot(void) { IapUsb_Init(!BootLoader_IsBootable()); IapUsb_Poll(); }
+void SimWaitBoot(void) { IapUsb_Init(); IapUsb_Poll(); }
 void SimPowerCut(int words) { words_until_failure = words; }
 void SimIrq(int value) { irq_context = value; }
 void SimFlashError(int value) { erase_fail = program_fail = value; }

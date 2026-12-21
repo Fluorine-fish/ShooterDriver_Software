@@ -24,6 +24,19 @@ extern BspAdc_s Adc;
 extern BspCan_s Can1;
 Foc_s Foc = {.error_code = 0};
 
+#if PWM_HW_TEST || PWM_HW_DEFAULT_MOTOR_DATA
+/* Hardware diagnostics use this preset when stored motor parameters are unavailable. */
+static const Foc_MotorData_s pwm_test_motor_data = {
+    .motor_type = MOTOR_M3508,
+    .rs = M3508_MOTOR_RS,
+    .ls = M3508_MOTOR_LS,
+    .pole_pairs = M3508_MOTOR_POLE_PAIRS,
+    .current_controller_cross_freq = M3508_CURRENT_CONTROLLER_CROSS_FREQ,
+    .iq_target_ramp_acc_rate = M3508_IQ_TARGET_RAMP_ACC_RATE,
+    .iq_target_ramp_dec_rate = M3508_IQ_TARGET_RAMP_DEC_RATE,
+};
+#endif
+
 float debug_target_voltage = 0.6f;
 float debug_target_omega_e = 200.f;
 float debug_target_id = 0.0f;
@@ -85,6 +98,12 @@ void FocApp_BspInit(void) {
             }
         }
     }
+
+#if PWM_HW_TEST || PWM_HW_DEFAULT_MOTOR_DATA
+    if (!FocApp_MotorDataValid(&Foc.flash_params.motor_data)) {
+        Foc.flash_params.motor_data = pwm_test_motor_data;
+    }
+#endif
 
     BspDwt_Init();
     BspAdc_Init();
@@ -502,11 +521,20 @@ void Run_State_Selftest(void) {
     foc_run_state.state = APP_RUN_SELFTEST;
     foc_run_state.event = APP_RUN_EVENT_SELFTEST;
 
+#if PWM_HW_TEST
+    if (!Foc.encoder.is_calibrated) {
+        Foc.encoder.error_code = 0U;
+        foc_run_state.event = APP_RUN_EVENT_SELFTEST_DONE;
+        return;
+    }
+#else
     if (!Foc.encoder.is_calibrated) {
         FocApp_EncoderCalibrate();
         if (!Foc.encoder.is_calibrated) return;
     }
+#endif
 
+#if !PWM_HW_TEST
     if (Foc.flash_params.encoder_calib_valid != 1U) {
         BspTimer_DisablePWM();
         FocApp_DisableOutput();
@@ -516,16 +544,26 @@ void Run_State_Selftest(void) {
     } else {
         foc_run_state.event = APP_RUN_EVENT_SELFTEST_DONE;
     }
+#else
+    foc_run_state.event = APP_RUN_EVENT_SELFTEST_DONE;
+#endif
 }
 
 void Run_State_Standby(void) {
     foc_run_state.state = APP_RUN_STBY;
 
+#if !PWM_HW_TEST
     if (Foc.flash_params.encoder_calib_valid != 1U || flash_request.state == APP_FLASH_FAILED) {
         FocApp_UpdateDqFeedback();
         foc_run_state.event = APP_RUN_EVENT_STBY;
         return;
     }
+#else
+    if (flash_request.state == APP_FLASH_FAILED) {
+        foc_run_state.event = APP_RUN_EVENT_STBY;
+        return;
+    }
+#endif
 
     FocApp_ZeroTorque();
 
@@ -906,7 +944,12 @@ void State_Run(void) {
             flash_request.state = APP_FLASH_FAILED;
         }
     }
+
+#if PWM_HW_TEST
+    FocApp_InjectSvpwm_VFOpenLoop();
+#else
     Foc_RunStateMachineRuntime();
+#endif
 
     foc_state.event = Foc.error_code == 0 ? APP_EVENT_RUN : APP_EVENT_FAULT;
 }

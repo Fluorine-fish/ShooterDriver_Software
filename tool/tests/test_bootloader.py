@@ -201,20 +201,17 @@ class FirmwareTest(unittest.TestCase):
         info = struct.unpack("<8I", self.request(0xA1))
         self.assertEqual(info[1], 0x55504454)
 
-    def test_boot_wait_and_trigger(self):
+    def test_iap_stays_until_explicit_jump(self):
         data = self.begin(self.firmware(16))
         self.request(0xA3, struct.pack("<I", 0) + data)
         self.request(0xA4)
         self.sim.SimReset(0)
         self.sim.SimWaitBoot()
-        self.sim.SimAdvance(4999)
-        self.assertEqual(self.sim.SimJumps(), 0)
-        self.raw(b"u")
         self.sim.SimAdvance(10000)
+        self.raw(b"u")
         self.assertEqual(self.sim.SimJumps(), 0)
         self.request(0xA1)
-        self.sim.SimWaitBoot()
-        self.sim.SimAdvance(5000)
+        self.request(0xA5)
         self.assertEqual(self.sim.SimJumps(), 1)
 
     def test_full_upload_host_to_real_c_protocol_preserves_params(self):

@@ -12,7 +12,6 @@
 #define IAP_RESPONSE_SOF 0xA5U
 #define IAP_BLOCK_SIZE 256U
 #define IAP_PAYLOAD_MAX (4U + IAP_BLOCK_SIZE)
-#define IAP_BOOT_WAIT_MS 5000U
 #define IAP_FRAME_TIMEOUT_MS 1000U
 
 typedef enum {
@@ -27,10 +26,8 @@ typedef struct {
 } IapSession_s;
 
 static IapSession_s session;
-static bool stay_in_boot;
 static bool jump_pending;
 static bool was_ready;
-static uint32_t boot_tick;
 static uint32_t jump_tick;
 static uint32_t rx_tick;
 static uint32_t usb_session;
@@ -154,15 +151,13 @@ static void IapUsb_Dispatch(uint8_t command, const uint8_t *data, uint16_t lengt
     IapUsb_Respond(command, result, NULL, 0U);
 }
 
-void IapUsb_Init(bool stay) {
+void IapUsb_Init(void) {
     memset(&session, 0, sizeof(session));
     jump_pending = false;
     was_ready = false;
     receiving = false;
     frame_used = 0U;
     usb_session = 0U;
-    stay_in_boot = stay;
-    boot_tick = HAL_GetTick();
 }
 
 void IapUsb_Poll(void) {
@@ -178,10 +173,6 @@ void IapUsb_Poll(void) {
         usb_session = status.session_count;
     }
     was_ready = ready;
-    if (!stay_in_boot && now - boot_tick >= IAP_BOOT_WAIT_MS) {
-        BootLoader_Jump();
-        stay_in_boot = true;
-    }
     if (!ready) return;
     if (jump_pending) {
         if (BspUsbVcp_GetTxFree() == VCP_TX_CAPACITY) {
@@ -199,10 +190,6 @@ void IapUsb_Poll(void) {
     }
     uint8_t byte;
     if (BspUsbVcp_Read(&byte, 1U) != 1U) return;
-    if (!stay_in_boot) {
-        if (byte == 'U' || byte == 'u') stay_in_boot = true;
-        return;
-    }
     if (!receiving) {
         if (byte == IAP_REQUEST_SOF) {
             receiving = true;

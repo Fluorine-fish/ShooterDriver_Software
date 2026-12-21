@@ -15,7 +15,7 @@ extern USBD_HandleTypeDef hUsbDeviceFS;
 #define BOOT_DEBUG_DIRECT_APP 0
 #endif
 
-static bool boot_requested;
+static bool boot_requested = false;
 
 bool BootLoader_VectorValid(uint32_t image_size) {
     if (image_size < 8U || image_size > BOOT_APP_SIZE) return false;
@@ -48,6 +48,7 @@ static void BootLoader_Transfer(uint32_t stack, uint32_t reset) {
     __disable_irq();
     SysTick->CTRL = 0U;
     SysTick->LOAD = 0U;
+
     SysTick->VAL = 0U;
     for (uint32_t i = 0; i < 8U; ++i) {
         NVIC->ICER[i] = UINT32_MAX;
@@ -91,8 +92,13 @@ void BootLoader_Jump(void) {
 }
 
 void BootLoader_Run(void) {
+    /* 正常上电立即校验并启动 APP；IAP 只由 APP 请求或无效 APP 进入。 */
+    if (!boot_requested && BootLoader_IsBootable()) {
+        BootLoader_Jump();
+    }
+
     /* GPIO 初始化已使两灯常亮；整个 BootLoader 期间不闪烁。 */
-    IapUsb_Init(boot_requested || !BootLoader_IsBootable());
+    IapUsb_Init();
     while (1) {
         BspUsbVcp_Poll();
         IapUsb_Poll();

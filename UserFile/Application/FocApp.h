@@ -13,6 +13,8 @@
 #include "FocAlg.h"
 
 /* 设定值常数定义 */
+#define PWM_HW_TEST 0
+#define PWM_HW_DEFAULT_MOTOR_DATA 0U
 #define CALIB_CNT 10000.f
 #define ENCODER_CALIB_OMEGA 40.f
 #define ENCODER_CALIB_OPENLOOP_VOLTAGE 0.9f

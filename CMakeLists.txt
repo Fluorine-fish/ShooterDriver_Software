@@ -104,3 +104,26 @@ add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
     COMMENT "Generating ${FIRMWARE_BIN}"
     VERBATIM
 )
+
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+set(BOOTLOADER_BUILD_DIR "${PROJECT_SOURCE_DIR}/BootLoader/build/${CMAKE_BUILD_TYPE}")
+set(BOOTLOADER_BIN "${BOOTLOADER_BUILD_DIR}/BootLoader.bin")
+set(COMBINED_FIRMWARE_BIN "${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_PROJECT_NAME}_Boot_App.bin")
+
+add_custom_target(package_firmware
+    COMMAND ${CMAKE_COMMAND}
+            -S "${PROJECT_SOURCE_DIR}/BootLoader"
+            -B "${BOOTLOADER_BUILD_DIR}"
+            -G "${CMAKE_GENERATOR}"
+            -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+            -DCMAKE_TOOLCHAIN_FILE=${PROJECT_SOURCE_DIR}/BootLoader/cmake/gcc-arm-none-eabi.cmake
+            -DBOOT_DEBUG_DIRECT_APP=OFF
+    COMMAND ${CMAKE_COMMAND} --build "${BOOTLOADER_BUILD_DIR}" --target BootLoader --parallel
+    COMMAND ${Python3_EXECUTABLE} "${PROJECT_SOURCE_DIR}/tool/package_firmware.py"
+            "${BOOTLOADER_BIN}" "${FIRMWARE_BIN}" "${COMBINED_FIRMWARE_BIN}"
+    DEPENDS ${CMAKE_PROJECT_NAME}
+    BYPRODUCTS "${COMBINED_FIRMWARE_BIN}"
+    COMMENT "Building BootLoader and packaging combined firmware"
+    VERBATIM
+)
